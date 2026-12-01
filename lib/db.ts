@@ -17,7 +17,23 @@ const LEAD_COLUMNS: Record<string, string> = {
   proposal_sent_at: "REAL",
   proposal_followups: "INTEGER DEFAULT 0",
   bounced: "INTEGER DEFAULT 0",
+  mockup_html: "TEXT",
+  mockup_token: "TEXT",
+  mockup_image: "TEXT",
+  temperature: "TEXT",
+  est_price: "TEXT",
+  what_to_offer: "TEXT",
+  sources: "TEXT",
+  email_verified: "INTEGER",
+  abn: "TEXT",
+  abn_status: "TEXT",
+  abn_name: "TEXT",
+  name_key: "TEXT",
 };
+
+// Columns the Leads tab filters/searches by, and the one used for same-business duplicate
+// detection - indexed so those stay fast as the table grows past a few hundred rows.
+const LEAD_INDEXES = ["status", "niche", "city", "temperature", "name_key"];
 
 let ready: Promise<unknown> | null = null;
 function init() {
@@ -39,6 +55,12 @@ function init() {
     for (const [col, type] of Object.entries(LEAD_COLUMNS)) {
       try { await db.execute(`ALTER TABLE leads ADD COLUMN ${col} ${type}`); } catch {}
     }
+    // Indexes run after the migration above, since some of these columns don't exist on an
+    // older db until that loop adds them.
+    for (const col of LEAD_INDEXES) {
+      try { await db.execute(`CREATE INDEX IF NOT EXISTS idx_leads_${col} ON leads(${col})`); } catch {}
+    }
+    try { await db.execute(`CREATE INDEX IF NOT EXISTS idx_leads_city_namekey ON leads(city, name_key)`); } catch {}
   })();
   return ready;
 }

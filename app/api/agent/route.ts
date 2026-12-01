@@ -5,6 +5,7 @@ function sanitizeLeadType(v: any): LeadType {
   return LEAD_TYPES.includes(v) ? v : "any";
 }
 import { auditLead } from "@/lib/audit";
+import { generateMockup } from "@/lib/mockup";
 import { draftLead, sendDraft, sendFollowup } from "@/lib/outreach";
 import { checkReplies } from "@/lib/inbox";
 import { draftProposal, sendProposal, sendProposalFollowup, markWon, markLost, sendAgreement } from "@/lib/proposal";
@@ -40,9 +41,10 @@ async function settingsPayload() {
 
 export async function GET() {
   const leads = await q(
-    `SELECT id,name,city,niche,email,website,phone,rating,status,lead_score,problems,draft_subject,draft_body,
+    `SELECT id,name,city,niche,email,website,phone,rating,status,lead_score,problems,audit_json,draft_subject,draft_body,
       followups,proposal_followups,proposal_price,proposal_text,next_action,notes,first_contacted,last_contacted,
-      proposal_sent_at,bounced
+      proposal_sent_at,bounced,mockup_token,mockup_image,temperature,est_price,what_to_offer,sources,
+      email_verified,abn,abn_status,abn_name
      FROM leads ORDER BY id DESC LIMIT 300`);
   return Response.json({ leads, stats: await stats(), settings: await settingsPayload() });
 }
@@ -66,9 +68,26 @@ export async function POST(req: Request) {
       return Response.json({ done: toAudit.length + toDraft.length, sourced });
     }
     if (action === "audit" || action === "draft") {
+      // A specific id runs that one lead on demand (the per-lead "Audit & draft" flow),
+      // regardless of its current status - bulk (no id) keeps the old pending-queue behavior.
+      if (p.id) {
+        const [lead] = await q("SELECT * FROM leads WHERE id=?", [p.id]);
+        if (!lead) return Response.json({ error: "Lead not found" }, { status: 404 });
+        if (action === "draft" && !lead.audit_json) {
+          return Response.json({ error: "Run the audit first so the draft can reference real findings" }, { status: 400 });
+        }
+        await (action === "audit" ? auditLead(lead) : draftLead(lead));
+        return Response.json({ done: 1 });
+      }
       const rows = await q("SELECT * FROM leads WHERE status=? LIMIT 3", [action === "audit" ? "new" : "audited"]);
       await Promise.all(rows.map((l) => (action === "audit" ? auditLead(l) : draftLead(l)).catch(() => {})));
       return Response.json({ done: rows.length });
+    }
+    // Deliberately id-only, never part of the bulk/autopilot loops - this only ever runs when
+    // a person clicks "Generate mockup" (with a confirm) for one specific lead.
+    if (action === "generate_mockup") {
+      if (!p.id) return Response.json({ error: "A lead id is required" }, { status: 400 });
+      return Response.json({ done: 1, ...(await generateMockup(p.id)) });
     }
     if (action === "send") { await sendDraft(p.id, p.subject, p.body); return Response.json({ done: 1 }); }
     if (action === "send_followup") { await sendFollowup(p.id, p.subject, p.body); return Response.json({ done: 1 }); }

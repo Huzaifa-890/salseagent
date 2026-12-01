@@ -1,10 +1,16 @@
 "use client";
 import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   LayoutDashboard, Bot, Users, Settings, Moon, Sun, Compass, Mail, MessageSquareText,
   FileText, Trophy, XCircle, CheckCircle2, AlertTriangle, Info, X, Menu, Search, Inbox,
-  Eye, EyeOff, Workflow, Rows3, Table2, Columns3, type LucideIcon,
+  Eye, EyeOff, Workflow, Rows3, Table2, Columns3, Filter, BarChart3, PieChart as PieChartIcon,
+  Clock, RefreshCw, ArrowUpRight, TrendingDown, Activity, type LucideIcon,
 } from "lucide-react";
+import {
+  ResponsiveContainer, LabelList, Tooltip, BarChart as RBarChart, Bar, YAxis, PieChart, Pie, Cell, Legend,
+  AreaChart, Area, CartesianGrid, XAxis,
+} from "recharts";
 const post = (b: any) => fetch("/api/agent", { method: "POST", body: JSON.stringify(b) }).then((r) => r.json());
 
 const EMAIL_STATUSES = ["drafted", "followup_ready", "proposal_followup_ready", "agreement_ready"];
@@ -29,6 +35,10 @@ const STATUS_META: Record<string, { label: string; tone: string }> = {
   unsubscribed: { label: "Unsubscribed", tone: "danger" },
   bounced: { label: "Bounced", tone: "danger" },
   skipped: { label: "Skipped", tone: "" },
+  unreachable: { label: "Unreachable", tone: "danger" },
+};
+const TEMPERATURE_META: Record<string, { label: string; tone: string }> = {
+  hot: { label: "Hot", tone: "danger" }, warm: { label: "Warm", tone: "warn" }, cold: { label: "Cold", tone: "info" },
 };
 const NAV: { key: string; label: string; icon: LucideIcon; adminOnly?: boolean }[] = [
   { key: "dashboard", label: "Overview", icon: LayoutDashboard },
@@ -38,6 +48,28 @@ const NAV: { key: string; label: string; icon: LucideIcon; adminOnly?: boolean }
   { key: "team", label: "Team", icon: Users, adminOnly: true },
   { key: "account", label: "Account", icon: Settings },
 ];
+const PAGE_META: Record<string, { icon: LucideIcon; title: string; description: string }> = {
+  dashboard: { icon: LayoutDashboard, title: "Overview", description: "Pipeline health at a glance - stages, status mix, and website quality." },
+  pipeline: { icon: Workflow, title: "Pipeline", description: "Source new leads and move pending work through audit, draft, and send." },
+  leads: { icon: Rows3, title: "Leads", description: "Every lead you've sourced, searchable and filterable by website and status." },
+  autopilot: { icon: Bot, title: "Autopilot", description: "Configure what the agent sources on its own, with no manual input each time." },
+  team: { icon: Users, title: "Team", description: "Manage who has dashboard access and what they're allowed to send." },
+  account: { icon: Settings, title: "Account", description: "Your login details for this dashboard." },
+};
+
+function PageHeader({ tab }: { tab: string }) {
+  const meta = PAGE_META[tab];
+  if (!meta) return null;
+  return (
+    <div className="page-header">
+      <div className="icon-badge"><meta.icon size={18} /></div>
+      <div>
+        <h1>{meta.title}</h1>
+        <p>{meta.description}</p>
+      </div>
+    </div>
+  );
+}
 const LEAD_TYPE_OPTIONS = [
   { value: "any", label: "Any lead" },
   { value: "no_website", label: "No website only" },
@@ -77,21 +109,42 @@ const STAT_DEFS: { key: string; label: string; icon: LucideIcon; suffix?: (s: an
 ];
 // Fixed status colors (not themed) - same hex in light/dark, always paired with a text label.
 const WEBSITE_CHART_COLORS: Record<string, string> = {
-  no_website: "#d03b3b", needs_improvement: "#fab219", clean: "#0ca30c", not_checked: "var(--text-muted)",
+  no_website: "#d03b3b", needs_improvement: "#fab219", clean: "#0ca30c",
 };
 
-function BarChart({ data }: { data: { label: string; value: number; color?: string }[] }) {
-  const max = Math.max(1, ...data.map((d) => d.value));
-  if (!data.length) return <p className="hint">No data yet.</p>;
+// Resolves CSS custom properties to their actual computed color so SVG charts (which don't all
+// reliably accept var(...) in `fill`) stay in sync with the light/dark theme toggle.
+function useThemeColors(names: string[]) {
+  const key = names.join(",");
+  const [colors, setColors] = useState<Record<string, string>>({});
+  useEffect(() => {
+    function read() {
+      const cs = getComputedStyle(document.documentElement);
+      const next: Record<string, string> = {};
+      names.forEach((n) => { next[n] = cs.getPropertyValue(n).trim(); });
+      setColors(next);
+    }
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", read);
+    return () => { observer.disconnect(); mq.removeEventListener("change", read); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return colors;
+}
+
+function ChartTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
   return (
-    <div className="bar-chart">
-      {data.map((d) => (
-        <div className="bar-row" key={d.label} title={`${d.label}: ${d.value}`}>
-          <div className="bar-label">{d.label}</div>
-          <div className="bar-track">
-            <div className="bar-fill" style={{ width: `${Math.max(3, (d.value / max) * 100)}%`, background: d.color || "var(--primary)" }} />
-          </div>
-          <div className="bar-value">{d.value}</div>
+    <div className="chart-tooltip">
+      {label && <div className="chart-tooltip-title">{label}</div>}
+      {payload.map((p: any, i: number) => (
+        <div className="chart-tooltip-row" key={i}>
+          <span className="chart-tooltip-dot" style={{ background: p.payload?.fill || p.color }} />
+          <span>{p.name || p.payload?.name || p.payload?.label}</span>
+          <strong>{p.value}</strong>
         </div>
       ))}
     </div>
@@ -101,7 +154,7 @@ function BarChart({ data }: { data: { label: string; value: number; color?: stri
 // How far each status implies a lead has progressed through the pipeline. "lost" is pinned to
 // stage 3 because the UI only offers "Lost" from proposal_sent - every lost lead got that far.
 const FUNNEL_RANK: Record<string, number> = {
-  new: 0, no_email: 0, audited: 0, drafted: 0, skipped: 0,
+  new: 0, no_email: 0, audited: 0, drafted: 0, skipped: 0, unreachable: 0,
   contacted: 1, followup_ready: 1, bounced: 1, unsubscribed: 1, not_interested: 1,
   interested: 2, proposal_draft: 2,
   proposal_sent: 3, proposal_followup_ready: 3, agreement_ready: 3, lost: 3,
@@ -109,26 +162,161 @@ const FUNNEL_RANK: Record<string, number> = {
 };
 const FUNNEL_STAGES = ["Found", "Contacted", "Interested", "Proposal sent", "Won"];
 
-function FunnelChart({ leads }: { leads: any[] }) {
-  const data = FUNNEL_STAGES.map((label, i) => ({
-    label, value: leads.filter((l) => (FUNNEL_RANK[l.status] ?? 0) >= i).length,
+// Hand-built so every pixel (rounded tracks, drop-off %, spacing) is under our control -
+// recharts' FunnelChart renders blocky trapezoids that are hard to make feel premium.
+function PipelineFunnelChart({ leads }: { leads: any[] }) {
+  const colors = useThemeColors(["--funnel-1", "--funnel-2", "--funnel-3", "--funnel-4", "--funnel-5"]);
+  const fallback = ["#e3a865", "#d48f45", "#c2762e", "#a8551c", "#7e3410"];
+  const data = FUNNEL_STAGES.map((name, i) => ({
+    name, value: leads.filter((l) => (FUNNEL_RANK[l.status] ?? 0) >= i).length,
+    fill: colors[`--funnel-${i + 1}`] || fallback[i],
   }));
-  const top = Math.max(1, data[0]?.value || 0);
   if (!leads.length) return <p className="hint">No data yet.</p>;
+  const top = Math.max(1, data[0].value);
   return (
     <div className="funnel">
       {data.map((d, i) => {
         const pct = Math.round((d.value / top) * 100);
+        const prev = i > 0 ? data[i - 1].value : null;
+        const dropoff = prev && prev > 0 ? Math.round((1 - d.value / prev) * 100) : null;
         return (
-          <div className="funnel-row" key={d.label} title={`${d.label}: ${d.value} (${pct}%)`}>
-            <div className="funnel-label">{d.label}</div>
-            <div className="funnel-track">
-              <div className="funnel-fill" style={{ width: `${Math.max(4, pct)}%`, background: `var(--funnel-${i + 1})` }} />
+          <motion.div className="funnel-stage" key={d.name}
+            initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.25, delay: i * 0.05, ease: [0.22, 0.9, 0.3, 1] }}>
+            <div className="funnel-row">
+              <span className="funnel-label">{d.name}</span>
+              <span className="funnel-count">{d.value}<span className="funnel-pct">{i === 0 ? "" : ` · ${pct}%`}</span></span>
             </div>
-            <div className="funnel-value">{d.value} <span className="hint">({pct}%)</span></div>
-          </div>
+            <div className="funnel-track">
+              <div className="funnel-fill" style={{ width: `${Math.max(6, pct)}%`, background: d.fill }} />
+            </div>
+            {dropoff !== null && dropoff > 0 && (
+              <div className="funnel-dropoff"><TrendingDown size={11} /> {dropoff}% drop-off from {data[i - 1].name}</div>
+            )}
+          </motion.div>
         );
       })}
+    </div>
+  );
+}
+
+function StatusBarChart({ data }: { data: { label: string; value: number }[] }) {
+  const colors = useThemeColors(["--primary", "--text", "--text-muted", "--surface-2"]);
+  if (!data.length) return <p className="hint">No data yet.</p>;
+  return (
+    <ResponsiveContainer width="100%" height={Math.max(160, data.length * 38)}>
+      <RBarChart data={data} layout="vertical" margin={{ left: 0, right: 30, top: 4, bottom: 4 }} barCategoryGap={12}>
+        <XAxis type="number" hide domain={[0, "dataMax"]} />
+        <YAxis type="category" dataKey="label" width={150} tick={{ fill: colors["--text-muted"] || "#746b5c", fontSize: 12 }} axisLine={false} tickLine={false} />
+        <Tooltip content={<ChartTooltip />} cursor={{ fill: colors["--surface-2"] || "#efebe3" }} />
+        <Bar dataKey="value" fill={colors["--primary"] || "#9a3f12"} radius={[0, 4, 4, 0]} isAnimationActive animationDuration={500} barSize={16}
+          background={{ fill: colors["--surface-2"] || "#efebe3", radius: 4 } as any}>
+          <LabelList dataKey="value" position="right" fill={colors["--text"] || "#19160f"} fontSize={12} fontWeight={700} />
+        </Bar>
+      </RBarChart>
+    </ResponsiveContainer>
+  );
+}
+
+function WebsiteDonutChart({ data }: { data: { label: string; value: number; color: string }[] }) {
+  const colors = useThemeColors(["--text-muted", "--surface"]);
+  const total = data.reduce((sum, d) => sum + d.value, 0);
+  if (!total) return <p className="hint">No data yet.</p>;
+  return (
+    <div className="donut-wrap">
+      <ResponsiveContainer width="100%" height={280} minWidth={220} minHeight={280}>
+        <PieChart>
+          <Tooltip content={<ChartTooltip />} />
+          <Legend verticalAlign="bottom" height={44} iconType="circle" iconSize={9}
+            formatter={(value: string) => <span style={{ color: colors["--text-muted"] || "#746b5c", fontSize: 12 }}>{value}</span>} />
+          <Pie data={data} dataKey="value" nameKey="label" innerRadius={64} outerRadius={92} paddingAngle={3} isAnimationActive={false}>
+            {data.map((d, i) => (
+              <Cell key={i} fill={d.color === "neutral" ? (colors["--text-muted"] || "#746b5c") : d.color} stroke={colors["--surface"] || "#fff"} strokeWidth={2} />
+            ))}
+          </Pie>
+        </PieChart>
+      </ResponsiveContainer>
+      <div className="donut-center">
+        <span className="n">{total}</span>
+        <span className="l">leads</span>
+      </div>
+    </div>
+  );
+}
+
+// Real activity over the last 14 days, derived from each lead's own contact timestamps -
+// no synthetic data. One series, one hue wash under a 2px line, per the dataviz area-fill spec.
+function ActivityTrendChart({ leads }: { leads: any[] }) {
+  const colors = useThemeColors(["--primary", "--text-muted", "--border", "--surface"]);
+  const days = 14;
+  const now = Date.now() / 1000;
+  const dayStart = (ts: number) => Math.floor(ts / 86400);
+  const todayIdx = dayStart(now);
+  const buckets = Array.from({ length: days }, (_, i) => {
+    const idx = todayIdx - (days - 1 - i);
+    const date = new Date(idx * 86400 * 1000);
+    return { idx, label: date.toLocaleDateString(undefined, { month: "short", day: "numeric" }), count: 0 };
+  });
+  const byIdx = new Map(buckets.map((b) => [b.idx, b]));
+  for (const l of leads) {
+    for (const ts of [l.first_contacted, l.last_contacted, l.proposal_sent_at]) {
+      if (ts && ts > 0) { const b = byIdx.get(dayStart(ts)); if (b) b.count++; }
+    }
+  }
+  const total = buckets.reduce((s, b) => s + b.count, 0);
+  if (!total) return <p className="hint">No contact activity in the last {days} days yet.</p>;
+  const maxCount = Math.max(1, ...buckets.map((b) => b.count));
+  return (
+    <ResponsiveContainer width="100%" height={240}>
+      <AreaChart data={buckets} margin={{ left: 4, right: 16, top: 10, bottom: 0 }}>
+        <defs>
+          <linearGradient id="activityFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={colors["--primary"] || "#9a3f12"} stopOpacity={0.28} />
+            <stop offset="100%" stopColor={colors["--primary"] || "#9a3f12"} stopOpacity={0.02} />
+          </linearGradient>
+        </defs>
+        <CartesianGrid vertical={false} stroke={colors["--border"] || "#e0dace"} strokeDasharray="0" />
+        <XAxis dataKey="label" tick={{ fill: colors["--text-muted"] || "#746b5c", fontSize: 11 }} axisLine={false} tickLine={false}
+          interval={2} />
+        <YAxis width={28} allowDecimals={false} domain={[0, maxCount + 1]}
+          tick={{ fill: colors["--text-muted"] || "#746b5c", fontSize: 11 }} axisLine={false} tickLine={false} />
+        <Tooltip content={<ChartTooltip />} cursor={{ stroke: colors["--border"] || "#e0dace" }} />
+        <Area type="monotone" dataKey="count" name="Contacts" stroke={colors["--primary"] || "#9a3f12"} strokeWidth={2}
+          fill="url(#activityFill)" isAnimationActive={false}
+          dot={{ r: 4, strokeWidth: 2, stroke: colors["--surface"] || "#fff", fill: colors["--primary"] || "#9a3f12" }}
+          activeDot={{ r: 5, strokeWidth: 2, stroke: colors["--surface"] || "#fff" }} />
+      </AreaChart>
+    </ResponsiveContainer>
+  );
+}
+
+function timeAgo(seconds: number) {
+  const diff = Date.now() / 1000 - seconds;
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function RecentActivity({ leads }: { leads: any[] }) {
+  const recent = leads
+    .map((l) => ({ lead: l, at: Math.max(l.last_contacted || 0, l.first_contacted || 0, l.proposal_sent_at || 0) }))
+    .filter((r) => r.at > 0)
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 6);
+  if (!recent.length) return <p className="hint">No activity yet - run Find or Autopilot to get started.</p>;
+  return (
+    <div className="activity-list">
+      {recent.map(({ lead, at }) => (
+        <div className="activity-row" key={lead.id}>
+          <div className="activity-dot" />
+          <div className="activity-main">
+            <span className="activity-name">{lead.name}</span>
+            <StatusBadge status={lead.status} />
+          </div>
+          <span className="activity-time">{timeAgo(at)}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -159,6 +347,12 @@ function ScorePill({ score }: { score: number | null }) {
   return <span className={`score-pill ${cls}`}>{score}</span>;
 }
 
+function TemperaturePill({ temperature }: { temperature: string | null }) {
+  if (!temperature || !TEMPERATURE_META[temperature]) return null;
+  const m = TEMPERATURE_META[temperature];
+  return <span className={`badge ${m.tone}`}>{m.label}</span>;
+}
+
 function ToastStack({ toasts, dismiss }: { toasts: { id: number; type: string; text: string }[]; dismiss: (id: number) => void }) {
   return (
     <div className="toast-stack">
@@ -184,6 +378,212 @@ function ConfirmModal({ confirm, onCancel }: { confirm: { title: string; body: s
           <button className="alt" onClick={onCancel}>Cancel</button>
           <button className="danger" onClick={() => { confirm.onConfirm(); onCancel(); }}>Confirm</button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// Dedicated step-by-step flow for one lead: run its live website audit, see the exact issues
+// found, then draft (and review/send) the outreach email - instead of hunting for the right
+// bulk action and a collapsed "Review & send" card for each stage.
+function AuditDraftModal({
+  lead, isAdmin, busy, go, ed, get, onClose,
+}: {
+  lead: any; isAdmin: boolean; busy: boolean;
+  go: (label: string, body: any) => Promise<void>;
+  ed: (id: number, k: string, v: string) => void; get: (id: number, k: string, fallback: any) => any;
+  onClose: () => void;
+}) {
+  const [confirmMockup, setConfirmMockup] = useState(false);
+  const [copied, setCopied] = useState(false);
+  if (!lead) return null;
+  const audited = lead.lead_score !== null && lead.lead_score !== undefined;
+  let audit: any = null;
+  try { audit = lead.audit_json ? JSON.parse(lead.audit_json) : null; } catch {}
+  const problems: { issue: string; impact: string; fix: string }[] = audit?.problems || [];
+  const social = audit?.tech?.social;
+  // Computed from the lead's own website rather than read off stored audit_json - a lead
+  // audited before this screenshot field existed would otherwise never show one.
+  const screenshot = lead.website ? `https://image.thum.io/get/width/1000/noanimate/${lead.website}` : null;
+  const drafted = !!lead.draft_subject || !!lead.draft_body;
+  const sendAction = EMAIL_SEND_ACTION[lead.status] || "send";
+  const emailStepNum = lead.website ? 2 : 3;
+
+  async function copyDraft() {
+    const text = `${get(lead.id, "subject", lead.draft_subject)}\n\n${get(lead.id, "body", lead.draft_body)}`;
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 560, maxHeight: "85vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+          <div>
+            <h3 style={{ marginBottom: 2 }}>{lead.name}</h3>
+            <p className="hint" style={{ margin: 0 }}>
+              {lead.city}{lead.website ? <> · <a href={lead.website} target="_blank" rel="noreferrer">{lead.website.replace(/^https?:\/\//, "")}</a></> : " · no website"}
+            </p>
+          </div>
+          <button className="ghost" onClick={onClose} style={{ padding: 6 }}><X size={16} /></button>
+        </div>
+
+        {(lead.temperature || lead.est_price || lead.what_to_offer) && (
+          <div className="row" style={{ margin: "10px 0 0", gap: 6 }}>
+            <TemperaturePill temperature={lead.temperature} />
+            {lead.est_price && <span className="badge">{lead.est_price}</span>}
+            {lead.email_verified === 1 && <span className="badge success" title="The email's domain has a working mail server">Email verified</span>}
+            {lead.email_verified === 0 && <span className="badge danger" title="This domain has no mail server right now - sending here will likely bounce">Email may bounce</span>}
+            {lead.abn && (
+              <a href={`https://abr.business.gov.au/ABN/View?abn=${lead.abn}`} target="_blank" rel="noreferrer">
+                <span className={`badge ${lead.abn_status === "Cancelled" ? "danger" : "success"}`} title={lead.abn_name || ""}>
+                  ABN {lead.abn}{lead.abn_status ? ` · ${lead.abn_status}` : ""}
+                </span>
+              </a>
+            )}
+          </div>
+        )}
+        {lead.what_to_offer && <p className="hint" style={{ margin: "6px 0 0" }}>What to offer: {lead.what_to_offer}</p>}
+        {lead.sources && (
+          <p className="hint" style={{ margin: "4px 0 0" }}>
+            Sources: {String(lead.sources).split(",").map((s: string, i: number) => {
+              const text = s.trim();
+              if (!text) return null;
+              const isUrl = /^https?:\/\//i.test(text);
+              return <span key={i}>{i > 0 && ", "}{isUrl ? <a href={text} target="_blank" rel="noreferrer">{text.replace(/^https?:\/\//, "")}</a> : text}</span>;
+            })}
+          </p>
+        )}
+
+        <div className="action-card" style={{ marginTop: 14 }}>
+          <strong style={{ fontSize: 12.5 }}>1. Website audit</strong>
+          {!audited ? (
+            <>
+              <p className="hint" style={{ margin: "4px 0 2px" }}>Fetches the live site and checks HTTPS, speed, mobile setup, SEO basics and more - with a screenshot and the issues worth raising with the client.</p>
+              <button disabled={busy} onClick={() => go("Auditing", { action: "audit", id: lead.id })}>
+                {busy && <span className="spinner" />}Run live audit
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="row" style={{ margin: "2px 0" }}>
+                <ScorePill score={lead.lead_score} /><span className="hint">lead score</span>
+              </div>
+              {audit?.tech?.social && (!audit.tech.social.facebook && !audit.tech.social.instagram ? (
+                !lead.website && <p className="hint" style={{ margin: "2px 0 8px" }}>Online presence: none found (no Facebook/Instagram)</p>
+              ) : (
+                <p className="hint" style={{ margin: "2px 0 8px" }}>
+                  {lead.website ? "Social links found on their site" : "Online presence"}: {
+                    [audit.tech.social.facebook && <>Facebook (<a href={audit.tech.social.facebook} target="_blank" rel="noreferrer">page</a>)</>,
+                      audit.tech.social.instagram && <>Instagram (<a href={audit.tech.social.instagram} target="_blank" rel="noreferrer">page</a>)</>]
+                      .filter(Boolean)
+                      .map((el, i) => <span key={i}>{i > 0 && ", "}{el}</span>)
+                  }
+                </p>
+              ))}
+              {screenshot && (
+                <img src={screenshot} alt={`Live screenshot of ${lead.website}`} referrerPolicy="no-referrer"
+                  style={{ width: "100%", borderRadius: 8, border: "1px solid var(--border)", margin: "6px 0 10px", display: "block", background: "var(--surface-2)", minHeight: 120 }}
+                  onError={(e) => {
+                    const img = e.target as HTMLImageElement;
+                    img.onerror = null;
+                    img.replaceWith(Object.assign(document.createElement("p"), { className: "hint", textContent: "Screenshot unavailable right now - the preview service may be rate-limited or down.", style: "margin: 6px 0 10px" }));
+                  }} />
+              )}
+              {problems.length > 0 ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, margin: "4px 0 2px" }}>
+                  {problems.map((p, i) => (
+                    <div key={i} style={{ background: "var(--surface-2)", borderRadius: 8, padding: "8px 10px", display: "flex", gap: 8 }}>
+                      <AlertTriangle size={14} style={{ color: "var(--tone-warning-text)", flexShrink: 0, marginTop: 2 }} />
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 13 }}>{p.issue}</div>
+                        <p className="hint" style={{ margin: "2px 0 0" }}>Why it matters: {p.impact}</p>
+                        <p className="hint" style={{ margin: "2px 0 0" }}>Recommended fix: {p.fix}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : <p className="hint">No issues found on the quick automated check.</p>}
+              <button className="ghost" disabled={busy} onClick={() => go("Re-auditing", { action: "audit", id: lead.id })} style={{ marginTop: 8 }}>
+                {busy && <span className="spinner" />}Re-run audit
+              </button>
+            </>
+          )}
+        </div>
+
+        {audited && !lead.website && (
+          <div className="action-card" style={{ marginTop: 10 }}>
+            <strong style={{ fontSize: 12.5 }}>2. Branding mockup</strong>
+            <p className="hint" style={{ margin: "4px 0 2px" }}>
+              A full homepage concept - hero, services, reviews, gallery, CTA - with a shareable preview link and image. Generated only when you ask for it, nothing runs on its own.
+            </p>
+            {lead.mockup_token && (
+              <>
+                {lead.mockup_image ? (
+                  <a href={lead.mockup_image} target="_blank" rel="noreferrer">
+                    <img src={lead.mockup_image} alt={`Homepage concept for ${lead.name}`}
+                      style={{ width: "100%", borderRadius: 8, border: "1px solid var(--border)", margin: "6px 0 8px", display: "block", background: "var(--surface-2)" }} />
+                  </a>
+                ) : (
+                  <p className="hint" style={{ margin: "6px 0" }}>Set APP_URL in .env to get a downloadable image here too - the live page below still works.</p>
+                )}
+                <p style={{ margin: "0 0 6px" }}>
+                  <a href={`/api/mockup/${lead.mockup_token}`} target="_blank" rel="noreferrer">
+                    <button type="button" className="ghost"><Eye size={14} />Open live page</button>
+                  </a>
+                </p>
+              </>
+            )}
+            {!confirmMockup ? (
+              <button className={lead.mockup_token ? "ghost" : ""} disabled={busy} onClick={() => setConfirmMockup(true)}>
+                {busy && <span className="spinner" />}{lead.mockup_token ? "Regenerate mockup" : "Generate mockup"}
+              </button>
+            ) : (
+              <div className="row" style={{ margin: "4px 0 0" }}>
+                <span className="hint">Generate a homepage concept for {lead.name}?</span>
+                <button disabled={busy} onClick={async () => { setConfirmMockup(false); await go("Generating mockup", { action: "generate_mockup", id: lead.id }); }}>
+                  {busy && <span className="spinner" />}Yes, generate
+                </button>
+                <button className="alt" disabled={busy} onClick={() => setConfirmMockup(false)}>Cancel</button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {audited && (
+          <div className="action-card" style={{ marginTop: 10 }}>
+            <strong style={{ fontSize: 12.5 }}>{emailStepNum}. Email draft</strong>
+            {!drafted ? (
+              <button disabled={busy} onClick={() => go("Drafting", { action: "draft", id: lead.id })}>
+                {busy && <span className="spinner" />}Draft email
+              </button>
+            ) : (
+              <>
+                <input defaultValue={lead.draft_subject} onChange={(e) => ed(lead.id, "subject", e.target.value)} />
+                <textarea rows={8} defaultValue={lead.draft_body} onChange={(e) => ed(lead.id, "body", e.target.value)} />
+                <div className="row">
+                  <button className="ghost" disabled={busy} onClick={() => go("Drafting", { action: "draft", id: lead.id })}>Regenerate</button>
+                  {lead.email ? (
+                    <button disabled={!isAdmin || busy} title={isAdmin ? "" : "Only an admin can send"}
+                      onClick={async () => { await go("Sending", { action: sendAction, id: lead.id, subject: get(lead.id, "subject", lead.draft_subject), body: get(lead.id, "body", lead.draft_body) }); onClose(); }}>
+                      {busy && <span className="spinner" />}Send
+                    </button>
+                  ) : (
+                    <button className="ghost" onClick={copyDraft}>{copied ? "Copied" : "Copy proposal text"}</button>
+                  )}
+                </div>
+                {!lead.email && (
+                  <p className="hint" style={{ margin: "6px 0 0" }}>
+                    No resolved email - copy the text above and send it yourself{social?.facebook || social?.instagram ? " via their " : ""}
+                    {social?.facebook && <> <a href={social.facebook} target="_blank" rel="noreferrer">Facebook</a></>}
+                    {social?.facebook && social?.instagram && " or "}
+                    {social?.instagram && <> <a href={social.instagram} target="_blank" rel="noreferrer">Instagram</a></>}
+                    {!social?.facebook && !social?.instagram ? " wherever you can reach them." : "."}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -226,7 +626,6 @@ function AccountPanel({ me, onToast }: { me: { email: string; role: string } | n
 
   return (
     <div className="panel" style={{ maxWidth: 420 }}>
-      <h3>Account</h3>
       <p className="hint">{me?.email} · <span className="badge">{me?.role}</span></p>
       <form onSubmit={submit}>
         <PasswordField label="Current password" value={current} onChange={setCurrent} />
@@ -258,9 +657,15 @@ export default function Home() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [websiteFilter, setWebsiteFilter] = useState("all");
+  const [nicheFilter, setNicheFilter] = useState("all");
+  const [cityFilter, setCityFilter] = useState("all");
+  const [tempFilter, setTempFilter] = useState("all");
   const [leadsView, setLeadsView] = useState<"list" | "board">("list");
+  const [page, setPage] = useState(1);
+  const LEADS_PER_PAGE = 10;
   const [toasts, setToasts] = useState<{ id: number; type: string; text: string }[]>([]);
   const [confirm, setConfirm] = useState<{ title: string; body: string; onConfirm: () => void } | null>(null);
+  const [inspectId, setInspectId] = useState<number | null>(null);
 
   function toast(type: string, text: string) {
     const id = Date.now() + Math.random();
@@ -285,6 +690,16 @@ export default function Home() {
     fetch("/api/auth").then((r) => r.json()).then((d) => { setMe(d.user || null); if (d.user?.role === "admin") loadTeam(); });
   }, []);
   const isAdmin = me?.role === "admin";
+  useEffect(() => { setPage(1); }, [search, statusFilter, websiteFilter, nicheFilter, cityFilter, tempFilter, leadsView]);
+
+  // "find" and "import" return {added, duplicates, matched?, found?} - spell out why the
+  // added count can land below what was requested instead of dumping raw JSON on the user.
+  function describeLeadResult(r: any): string {
+    const parts = [`Added ${r.added} new lead${r.added === 1 ? "" : "s"}`];
+    if (r.duplicates > 0) parts.push(`${r.duplicates} already in your list`);
+    if (typeof r.found === "number" && r.matched < r.found) parts.push(`${r.found} businesses found nearby, ${r.matched} matched your filters`);
+    return parts.join(" - ");
+  }
 
   async function go(label: string, body: any, loop = false) {
     setBusy(true); setMsg(label + "...");
@@ -295,8 +710,13 @@ export default function Home() {
         if (r.error) { setMsg("Error: " + r.error); toast("error", r.error); return; }
         await load();
       } while (loop && r.done > 0);
-      setMsg(label + " done " + JSON.stringify(r));
-      toast("success", label + " complete");
+      if ((body.action === "find" || body.action === "import") && typeof r.added === "number") {
+        setMsg(describeLeadResult(r));
+        toast(r.added > 0 ? "success" : "info", describeLeadResult(r));
+      } else {
+        setMsg(label + " done " + JSON.stringify(r));
+        toast("success", label + " complete");
+      }
     } finally {
       setBusy(false);
     }
@@ -336,26 +756,46 @@ export default function Home() {
 
   function go_to(key: string) { setTab(key); setDrawerOpen(false); }
 
+  function openInList(l: any) {
+    setLeadsView("list");
+    setStatusFilter("all");
+    setNicheFilter("all");
+    setCityFilter("all");
+    setTempFilter("all");
+    setSearch(l.name);
+  }
+
   const matchesSearch = (l: any) => {
     if (!search) return true;
     const q = search.toLowerCase();
     return (l.name || "").toLowerCase().includes(q) || (l.email || "").toLowerCase().includes(q) || (l.city || "").toLowerCase().includes(q);
   };
+  const matchesNiche = (l: any) => nicheFilter === "all" || l.niche === nicheFilter;
+  const matchesCity = (l: any) => cityFilter === "all" || l.city === cityFilter;
+  const matchesTemp = (l: any) => tempFilter === "all" || l.temperature === tempFilter;
   const visibleLeads = leads.filter((l) => {
     if (statusFilter !== "all" && l.status !== statusFilter) return false;
     if (websiteFilter !== "all" && websiteCategory(l) !== websiteFilter) return false;
+    if (!matchesNiche(l) || !matchesCity(l) || !matchesTemp(l)) return false;
     return matchesSearch(l);
   });
-  // Board view groups by status itself, so it only applies the website + search filters.
-  const boardLeads = leads.filter((l) => (websiteFilter === "all" || websiteCategory(l) === websiteFilter) && matchesSearch(l));
+  // Board view groups by status itself, so it only applies the website/niche/city/temperature + search filters.
+  const boardLeads = leads.filter((l) =>
+    (websiteFilter === "all" || websiteCategory(l) === websiteFilter) && matchesNiche(l) && matchesCity(l) && matchesTemp(l) && matchesSearch(l));
   const statusChips = ["all", ...Array.from(new Set(leads.map((l) => l.status))).filter(Boolean)];
+  const nicheChips = ["all", ...Array.from(new Set(leads.map((l) => l.niche))).filter(Boolean).sort()];
+  const cityChips = ["all", ...Array.from(new Set(leads.map((l) => l.city))).filter(Boolean).sort()];
+  const tempChips = ["all", ...["hot", "warm", "cold"].filter((t) => leads.some((l) => l.temperature === t))];
   const boardColumns = Object.keys(STATUS_META).filter((s) => boardLeads.some((l) => l.status === s));
+  const totalPages = Math.max(1, Math.ceil(visibleLeads.length / LEADS_PER_PAGE));
+  const currentPage = Math.min(page, totalPages);
+  const pagedLeads = visibleLeads.slice((currentPage - 1) * LEADS_PER_PAGE, currentPage * LEADS_PER_PAGE);
 
   const statusChartData = statusChips.filter((s) => s !== "all")
     .map((s) => ({ label: STATUS_META[s]?.label || s, value: leads.filter((l) => l.status === s).length }))
     .sort((a, b) => b.value - a.value);
   const websiteChartData = WEBSITE_FILTERS.filter((f) => f.key !== "all")
-    .map((f) => ({ label: f.label, value: leads.filter((l) => websiteCategory(l) === f.key).length, color: WEBSITE_CHART_COLORS[f.key] }));
+    .map((f) => ({ label: f.label, value: leads.filter((l) => websiteCategory(l) === f.key).length, color: WEBSITE_CHART_COLORS[f.key] || "neutral" }));
 
   function renderActions(l: any) {
     return (
@@ -413,11 +853,15 @@ export default function Home() {
   return (
     <div className="app-shell">
       <aside className={`sidebar ${drawerOpen ? "open" : ""}`}>
-        <div className="brand"><h1>IT Reliable</h1><span className="sub">Sales Agent</span></div>
+        <div className="brand">
+          <div className="brand-badge">IR</div>
+          <div className="brand-text"><h1>IT Reliable</h1><span className="sub">Sales Agent</span></div>
+        </div>
         <nav>
           {NAV.filter((n) => !n.adminOnly || isAdmin).map((n) => (
             <button key={n.key} className={`nav-item ${tab === n.key ? "active" : ""}`} onClick={() => go_to(n.key)}>
-              <n.icon size={16} />{n.label}{n.key === "leads" && leads.length > 0 && ` (${leads.length})`}
+              {tab === n.key && <motion.span className="nav-item-pill" layoutId="nav-item-pill" transition={{ type: "spring", stiffness: 500, damping: 40 }} />}
+              <n.icon size={16} /><span>{n.label}{n.key === "leads" && leads.length > 0 && ` (${leads.length})`}</span>
             </button>
           ))}
         </nav>
@@ -444,6 +888,9 @@ export default function Home() {
         </div>
 
         <div className="wrap">
+          <PageHeader tab={tab} />
+          <AnimatePresence mode="wait">
+          <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.16, ease: [0.22, 0.9, 0.3, 1] }}>
           {(tab === "dashboard" || tab === "pipeline" || tab === "leads") && loading && (
             <>
               <div className="stat-grid">
@@ -457,39 +904,52 @@ export default function Home() {
           )}
 
           {tab === "dashboard" && !loading && (<>
-                <div className="stat-grid">
+                <motion.div className="stat-grid" initial="hidden" animate="show"
+                  variants={{ hidden: {}, show: { transition: { staggerChildren: 0.045 } } }}>
                   {STAT_DEFS.map((s) => (
-                    <div className="stat-card" key={s.key}>
+                    <motion.div className="stat-card" key={s.key}
+                      variants={{ hidden: { opacity: 0, y: 8 }, show: { opacity: 1, y: 0 } }}
+                      transition={{ duration: 0.22, ease: [0.22, 0.9, 0.3, 1] }}>
                       <div className="icon"><s.icon size={18} /></div>
                       <div className="meta">
                         <div className="n">{stats[s.key] ?? 0}</div>
                         <div className="l">{s.label}{s.suffix ? s.suffix(stats) : ""}</div>
                       </div>
-                    </div>
+                    </motion.div>
                   ))}
+                </motion.div>
+
+                <div className="panel">
+                  <h3><Activity size={15} />Contact activity, last 14 days</h3>
+                  <ActivityTrendChart leads={leads} />
                 </div>
 
                 <div className="panel">
-                  <h3>Pipeline funnel</h3>
-                  <FunnelChart leads={leads} />
+                  <h3><Filter size={15} />Pipeline funnel</h3>
+                  <PipelineFunnelChart leads={leads} />
                   <p className="hint" style={{ marginTop: 10 }}>Based on each lead's current status - "Lost" leads are counted through Proposal sent, since that's the only stage the app lets you mark a lead Lost from.</p>
                 </div>
 
                 <div className="chart-grid">
                   <div className="panel">
-                    <h3>Leads by status</h3>
-                    <BarChart data={statusChartData} />
+                    <h3><BarChart3 size={15} />Leads by status</h3>
+                    <StatusBarChart data={statusChartData} />
                   </div>
                   <div className="panel">
-                    <h3>Website quality breakdown</h3>
-                    <BarChart data={websiteChartData} />
+                    <h3><PieChartIcon size={15} />Website quality breakdown</h3>
+                    <WebsiteDonutChart data={websiteChartData} />
                   </div>
+                </div>
+
+                <div className="panel">
+                  <h3><Clock size={15} />Recent activity</h3>
+                  <RecentActivity leads={leads} />
                 </div>
               </>)}
 
           {tab === "pipeline" && !loading && (
                 <div className="panel">
-                  <h3>Find leads</h3>
+                  <h3><Search size={15} />Find leads</h3>
                   <div className="row">
                     <input list="niche-suggestions" placeholder="Niche (e.g. plumber)" value={niche} onChange={(e) => setNiche(e.target.value)} />
                     <datalist id="niche-suggestions">
@@ -515,7 +975,7 @@ export default function Home() {
                   </div>
                   <p className="hint">"Needs improvement" audits each candidate site on the fly and only keeps the ones with real issues. "High quality only" additionally requires a resolved email (so it can actually be contacted) and a strong score - phone/reviews boost the score when present but aren't required. No filter can guarantee a sale, but this narrows it to the most contactable, promising matches. Both can take a little longer than a plain search.</p>
 
-                  <h3 style={{ marginTop: 18 }}>Process pending leads</h3>
+                  <h3 style={{ marginTop: 18 }}><RefreshCw size={15} />Process pending leads</h3>
                   <div className="row">
                     <button className="alt" disabled={busy} onClick={() => go("Auditing", { action: "audit" }, true)}>Audit pending</button>
                     <button className="alt" disabled={busy} onClick={() => go("Drafting", { action: "draft" }, true)}>Draft pending</button>
@@ -545,6 +1005,13 @@ export default function Home() {
                   <button className={leadsView === "list" ? "active" : ""} onClick={() => setLeadsView("list")}><Table2 size={14} />List</button>
                   <button className={leadsView === "board" ? "active" : ""} onClick={() => setLeadsView("board")}><Columns3 size={14} />Board</button>
                 </div>
+                <a href={`/api/export?${new URLSearchParams({
+                  status: statusFilter, website: websiteFilter, niche: nicheFilter, city: cityFilter, temperature: tempFilter, search,
+                })}`}>
+                  <button className="alt" type="button" title="Exports only the leads matching the filters currently applied below">
+                    Export filtered CSV
+                  </button>
+                </a>
               </div>
               <div className="toolbar">
                 <span className="hint" style={{ minWidth: 68 }}>Website:</span>
@@ -557,6 +1024,49 @@ export default function Home() {
                   ))}
                 </div>
               </div>
+              {tempChips.length > 2 && (
+                <div className="toolbar">
+                  <span className="hint" style={{ minWidth: 68 }}>Priority:</span>
+                  <div className="chip-group">
+                    {tempChips.map((t) => (
+                      <button key={t} className={`chip ${tempFilter === t ? "active" : ""}`} onClick={() => setTempFilter(t)}>
+                        {t === "all" ? "All" : TEMPERATURE_META[t]?.label || t}
+                        {t !== "all" && ` (${leads.filter((x) => x.temperature === t).length})`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {(nicheChips.length > 2 || cityChips.length > 2) && (
+                <div className="toolbar">
+                  {nicheChips.length > 2 && (
+                    <div className="row" style={{ gap: 6, margin: 0 }}>
+                      <span className="hint" style={{ minWidth: 68 }}>Category:</span>
+                      <select value={nicheFilter} onChange={(e) => setNicheFilter(e.target.value)} style={{ maxWidth: 220 }}>
+                        {nicheChips.map((n) => (
+                          <option key={n} value={n}>
+                            {n === "all" ? "All categories" : n}
+                            {n !== "all" ? ` (${leads.filter((x) => x.niche === n).length})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {cityChips.length > 2 && (
+                    <div className="row" style={{ gap: 6, margin: 0 }}>
+                      <span className="hint" style={{ minWidth: 40 }}>City:</span>
+                      <select value={cityFilter} onChange={(e) => setCityFilter(e.target.value)} style={{ maxWidth: 220 }}>
+                        {cityChips.map((c) => (
+                          <option key={c} value={c}>
+                            {c === "all" ? "All cities" : c}
+                            {c !== "all" ? ` (${leads.filter((x) => x.city === c).length})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
               {leadsView === "list" && (
                 <div className="toolbar">
                   <span className="hint" style={{ minWidth: 68 }}>Status:</span>
@@ -585,17 +1095,28 @@ export default function Home() {
                   <div className="board">
                     {boardColumns.map((s) => {
                       const colLeads = boardLeads.filter((l) => l.status === s);
+                      const tone = STATUS_META[s]?.tone || "";
+                      const toneVar = tone === "success" ? "--tone-success-text" : tone === "warn" ? "--tone-warning-text"
+                        : tone === "danger" ? "--tone-danger-text" : tone === "info" ? "--tone-info-text"
+                        : tone === "accent" ? "--tone-accent-text" : "--tone-neutral-text";
                       return (
                         <div className="board-col" key={s}>
-                          <div className="board-col-head"><StatusBadge status={s} /><span className="hint">{colLeads.length}</span></div>
+                          <div className="board-col-head">
+                            <span className="board-col-title"><span className="board-col-dot" style={{ background: `var(${toneVar})` }} />{STATUS_META[s]?.label || s}</span>
+                            <span className="board-col-count">{colLeads.length}</span>
+                          </div>
                           <div className="board-col-body">
                             {colLeads.map((l) => (
                               <div className="board-card" key={l.id}>
-                                <div className="board-card-name">{l.name}</div>
-                                <div className="lc-meta">{l.city} {l.rating ? "★" + l.rating : ""}</div>
-                                <div className="lc-row"><span className="hint">Email</span><span>{l.email || "-"}</span></div>
-                                <div className="lc-row"><span className="hint">Score</span><ScorePill score={l.lead_score} /></div>
-                                {renderActions(l)}
+                                <div className="board-card-top">
+                                  <span className="board-card-name">{l.name}</span>
+                                  <ScorePill score={l.lead_score} />
+                                </div>
+                                <div className="board-card-meta">{l.city}{l.rating ? ` · ★${l.rating}` : ""} <TemperaturePill temperature={l.temperature} /></div>
+                                {l.email && <div className="board-card-email"><Mail size={11} />{l.email}</div>}
+                                <button className="board-card-action" onClick={() => openInList(l)}>
+                                  Open <ArrowUpRight size={13} />
+                                </button>
                               </div>
                             ))}
                           </div>
@@ -615,20 +1136,26 @@ export default function Home() {
                 </div>
               ) : (<>
                 <div className="table-wrap card">
-                  <table><thead><tr><th>Business</th><th>Email</th><th>Score</th><th>Status</th><th>Next action</th><th></th></tr></thead><tbody>
-                    {visibleLeads.map((l) => (<tr key={l.id}>
+                  <table><thead><tr><th>Business</th><th>Email</th><th>Score</th><th>Priority</th><th>Status</th><th>Next action</th><th></th></tr></thead><tbody>
+                    {pagedLeads.map((l) => (<tr key={l.id}>
                       <td>{l.name}<br /><small className="hint">{l.city} {l.rating ? "★" + l.rating : ""}</small></td>
                       <td>{l.email || "-"}</td>
                       <td><ScorePill score={l.lead_score} /></td>
+                      <td><TemperaturePill temperature={l.temperature} /></td>
                       <td><StatusBadge status={l.status} /></td>
                       <td><small className="hint">{l.next_action || ""}</small></td>
-                      <td>{renderActions(l)}</td>
+                      <td>
+                        <button className="ghost" title="Audit website & draft email" onClick={() => setInspectId(l.id)} style={{ marginBottom: 6 }}>
+                          <Eye size={14} />Audit &amp; draft
+                        </button>
+                        {renderActions(l)}
+                      </td>
                     </tr>))}
                   </tbody></table>
                 </div>
 
                 <div className="lead-cards">
-                  {visibleLeads.map((l) => (
+                  {pagedLeads.map((l) => (
                     <div className="lead-card" key={l.id}>
                       <div className="lc-top">
                         <div>
@@ -638,18 +1165,37 @@ export default function Home() {
                         <ScorePill score={l.lead_score} />
                       </div>
                       <div className="lc-row"><span className="hint">Email</span><span>{l.email || "-"}</span></div>
+                      {l.temperature && <div className="lc-row"><span className="hint">Priority</span><TemperaturePill temperature={l.temperature} /></div>}
                       <div className="lc-row"><span className="hint">Status</span><StatusBadge status={l.status} /></div>
                       {l.next_action && <div className="lc-row"><span className="hint">Next</span><span>{l.next_action}</span></div>}
-                      <div style={{ marginTop: 8 }}>{renderActions(l)}</div>
+                      <div style={{ marginTop: 8 }}>
+                        <button className="ghost" title="Audit website & draft email" onClick={() => setInspectId(l.id)} style={{ marginBottom: 6 }}>
+                          <Eye size={14} />Audit &amp; draft
+                        </button>
+                        {renderActions(l)}
+                      </div>
                     </div>
                   ))}
+                </div>
+
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <span className="hint">
+                    {(currentPage - 1) * LEADS_PER_PAGE + 1}-{Math.min(currentPage * LEADS_PER_PAGE, visibleLeads.length)} of {visibleLeads.length} leads
+                  </span>
+                  {totalPages > 1 && (
+                    <div className="row" style={{ margin: 0 }}>
+                      <button className="ghost" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
+                      <span className="hint">Page {currentPage} of {totalPages}</span>
+                      <button className="ghost" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>Next</button>
+                    </div>
+                  )}
                 </div>
               </>)}
           </>)}
 
           {tab === "autopilot" && (
             <div className="panel" style={{ maxWidth: 480 }}>
-              <h3>Autopilot settings</h3>
+              <h3><Bot size={15} />Autopilot settings</h3>
               <div className="field">
                 <label>Niches (comma-separated)</label>
                 <input defaultValue={settings.autopilot_niches} onChange={(e) => ed(-1, "niches", e.target.value)} />
@@ -692,7 +1238,6 @@ export default function Home() {
 
           {tab === "team" && isAdmin && (
             <div className="panel">
-              <h3>Team</h3>
               {team.length === 0 ? (
                 <p className="hint">No team members yet — add one below.</p>
               ) : (
@@ -719,11 +1264,18 @@ export default function Home() {
           )}
 
           {tab === "account" && <AccountPanel me={me} onToast={toast} />}
+          </motion.div>
+          </AnimatePresence>
         </div>
       </div>
 
       <ToastStack toasts={toasts} dismiss={dismissToast} />
       <ConfirmModal confirm={confirm} onCancel={() => setConfirm(null)} />
+      <AuditDraftModal
+        lead={inspectId != null ? leads.find((l) => l.id === inspectId) : null}
+        isAdmin={isAdmin} busy={busy} go={go} ed={ed} get={get}
+        onClose={() => setInspectId(null)}
+      />
     </div>
   );
 }

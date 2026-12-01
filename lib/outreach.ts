@@ -6,13 +6,33 @@ const NOW = () => Date.now() / 1000;
 const DAY = 86400;
 const FOLLOWUP_DUE_DAYS = [3, 8, 15]; // days since the first email, per the plan
 
+// Local/test sending: no real SMTP configured yet (SMTP_PASS blank) or EMAIL_TEST_MODE=1 both
+// route through Ethereal - nodemailer's free, no-signup fake SMTP service. Nothing actually
+// delivers; each send gets a preview URL instead, so the full draft -> send flow can be tested
+// for real without risking an email reaching an actual lead. Cached across calls so it reuses
+// one disposable inbox instead of registering a new one per send.
+let etherealTransport: nodemailer.Transporter | null = null;
+async function getTransport() {
+  if (e.EMAIL_TEST_MODE === "1" || !e.SMTP_PASS?.trim()) {
+    etherealTransport ||= nodemailer.createTransport(await nodemailer.createTestAccount().then((a) => ({
+      host: a.smtp.host, port: a.smtp.port, secure: a.smtp.secure, auth: { user: a.user, pass: a.pass },
+    })));
+    return { tx: etherealTransport, test: true };
+  }
+  return {
+    tx: nodemailer.createTransport({ host: e.SMTP_HOST, port: Number(e.SMTP_PORT || 587), auth: { user: e.SMTP_USER, pass: e.SMTP_PASS } }),
+    test: false,
+  };
+}
+
 export async function sendMail(to: string, subject: string, body: string, report?: string, inReplyTo?: string) {
-  const tx = nodemailer.createTransport({ host: e.SMTP_HOST, port: Number(e.SMTP_PORT || 587), auth: { user: e.SMTP_USER, pass: e.SMTP_PASS } });
-  await tx.sendMail({
-    from: `${e.FROM_NAME} <${e.SMTP_USER}>`, to, subject, inReplyTo, references: inReplyTo,
+  const { tx, test } = await getTransport();
+  const info = await tx.sendMail({
+    from: `${e.FROM_NAME} <${e.SMTP_USER || "test@ethereal.email"}>`, to, subject, inReplyTo, references: inReplyTo,
     text: `${body}\n\n--\n${e.FROM_NAME}\n${e.COMPANY}\n${e.BUSINESS_ADDRESS}\nIf you'd rather not hear from me, just reply "unsubscribe".`,
     attachments: report ? [{ filename: "Free_Audit_Report.md", content: report }] : [],
   });
+  if (test) console.log(`[EMAIL_TEST_MODE] Nothing was really sent to ${to} - preview: ${nodemailer.getTestMessageUrl(info)}`);
 }
 
 export async function recordSend(leadId: number, kind: string) {
@@ -50,10 +70,29 @@ function clean(issue: string) { return issue.replace(/\.$/, "").toLowerCase(); }
 function draft(l: any, stage: number) {
   const a = JSON.parse(l.audit_json || "{}");
   const problems = a.problems || [];
+  const social = a.tech?.social;
   const booking = e.BOOKING_LINK?.trim();
   const cta = booking ? `\n\nWould a short 15-min call be useful?\n${booking}` : "\n\nWould a short call be useful?";
 
   if (stage === 0) {
+    // No website - lead with branding, not a generic site-issues list, and frame it around
+    // whatever online presence the social lookup actually found (or didn't).
+    if (!l.website) {
+      const foundOn = [social?.facebook && "Facebook", social?.instagram && "Instagram"].filter(Boolean).join(" and ");
+      const pitch = foundOn
+        ? `We'd build you a branded website that matches your ${foundOn} page, so every channel - search, social, word of mouth - leads somewhere consistent.`
+        : "We'd set you up with a branded website plus active Facebook/Instagram profiles, so there's finally a consistent, professional presence wherever people look for you.";
+      // Only included once "Generate mockup" has actually been run for this lead (a deliberate,
+      // separate action - see lib/mockup.ts) and only when APP_URL is set to build a real link.
+      const base = e.APP_URL?.trim().replace(/\/$/, "");
+      const mockupLine = l.mockup_token && base
+        ? `I put together a quick homepage concept so you can see what it'd look like - have a look here:\n${base}/api/mockup/${l.mockup_token}`
+        : "No obligation either way - happy to share a couple of quick mockup ideas first.";
+      return {
+        subject: `A branding idea for ${l.name}`,
+        body: [a.hook, pitch, mockupLine].join("\n\n") + cta,
+      };
+    }
     // The hook already names problems[0]; only add a second line if there's a genuinely new point to make.
     const extra = problems[1] ? `I also noticed ${clean(problems[1].issue)}.` : "";
     const fix = problems[0]?.fix ? ` ${problems[0].fix}` : "";

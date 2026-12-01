@@ -1,5 +1,5 @@
 import { run, getSetting, setSetting } from "./db";
-import { buildAudit, scoreLead, type AuditResult } from "./audit";
+import { buildAudit, scoreLead, classifyLead, discoverySource, type AuditResult } from "./audit";
 
 const EMAIL = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const VALID_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -8,10 +8,24 @@ const UA = { "User-Agent": "AI-Sales-Agent/1.0", Accept: "application/json" };
 const MAX_LEADS = 20;
 const MAX_CSV_ROWS = 500;
 const INSERT_LEAD_SQL = `INSERT OR IGNORE INTO leads(
-  place_id,name,niche,city,website,phone,email,rating,reviews,status
+  place_id,name,niche,city,website,phone,email,rating,reviews,status,name_key
 )
-SELECT ?,?,?,?,?,?,?,?,?,?
-WHERE NOT EXISTS (SELECT 1 FROM leads WHERE email=? OR website=?)`;
+SELECT ?,?,?,?,?,?,?,?,?,?,?
+WHERE NOT EXISTS (
+  SELECT 1 FROM leads WHERE email=? OR website=? OR (name_key!='' AND city=? AND name_key=?)
+)`;
+
+// OSM and Google can return the same business under slightly different name strings with no
+// email/website overlap to catch it on - normalizing away punctuation and common corporate
+// filler words ("Eagle Plumbing Services" vs "Eagle Plumbing Pty Ltd") lets the insert's own
+// WHERE NOT EXISTS catch that case too, atomically, the same way it already does for email/site.
+function nameKey(name: string): string {
+  return name.toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\b(pty|ltd|llc|inc|co|corp|corporation|group|services|service|the)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 // What kind of lead the scraper should look for:
 // - any: no filtering, take whatever comes back first.
@@ -125,30 +139,39 @@ function normalizeWebsite(site?: string | null) {
   }
 }
 
-async function insertLeads(leads: LeadRecord[]) {
-  if (!leads.length) return 0;
+export type InsertResult = { added: number; duplicates: number };
+
+async function insertLeads(leads: LeadRecord[]): Promise<InsertResult> {
+  if (!leads.length) return { added: 0, duplicates: 0 };
   let added = 0;
   for (const lead of leads) {
     const candidateEmail = lead.email?.trim().toLowerCase() || null;
     const email = candidateEmail && VALID_EMAIL.test(candidateEmail) ? candidateEmail : null;
     const website = normalizeWebsite(lead.website);
     const audit = lead._audit;
-    const status = audit ? "audited" : email ? "new" : "no_email";
+    const phone = lead.phone?.trim() || null;
+    const reachable = !!email || !!phone;
+    const status = audit ? (reachable ? "audited" : "unreachable") : email ? "new" : "no_email";
+    const key = nameKey(lead.name);
     const result = await run(INSERT_LEAD_SQL, [
-      lead.placeId, lead.name, lead.niche, lead.city, website, lead.phone?.trim() || null,
-      email, lead.rating ?? null, lead.reviews ?? null, status, email, website,
+      lead.placeId, lead.name, lead.niche, lead.city, website, phone,
+      email, lead.rating ?? null, lead.reviews ?? null, status, key,
+      email, website, lead.city, key,
     ]);
     const rowsAffected = Number(result.rowsAffected);
     added += rowsAffected;
     // The lead was already audited while scraping (needs_improvement mode) - save the
     // result now instead of making the "Audit pending" step repeat the same work.
     if (rowsAffected > 0 && audit && lead.placeId) {
-      const score = scoreLead({ website, reviews: lead.reviews, phone: lead.phone }, audit.problems);
-      await run("UPDATE leads SET audit_json=?, lead_score=?, problems=? WHERE place_id=?",
-        [JSON.stringify(audit), score, audit.problems.map((p) => p.issue).join("; "), lead.placeId]);
+      const score = scoreLead({ website, reviews: lead.reviews, phone }, audit.problems);
+      const c = classifyLead({ email, phone, website }, audit, discoverySource(lead.placeId));
+      await run("UPDATE leads SET audit_json=?, lead_score=?, problems=?, temperature=?, est_price=?, what_to_offer=?, sources=? WHERE place_id=?",
+        [JSON.stringify(audit), score, audit.problems.map((p) => p.issue).join("; "), c.temperature, c.est_price, c.what_to_offer, c.sources, lead.placeId]);
     }
   }
-  return added;
+  // A lead that didn't insert wasn't dropped silently - the UNIQUE(place_id) constraint or the
+  // WHERE NOT EXISTS(email/website) guard caught a business already in the table.
+  return { added, duplicates: leads.length - added };
 }
 
 type ScrapeCandidate = {
@@ -163,34 +186,39 @@ type ScrapeCandidate = {
 // Live auditing/email-lookup (bounded in count and time) only happens when it's actually
 // needed: for "needs_improvement", or for any type once quality scoring requires it.
 async function selectByLeadType(
-  candidates: ScrapeCandidate[], leadType: LeadType, limit: number, highQuality: boolean
+  candidates: ScrapeCandidate[], leadType: LeadType, limit: number, highQuality: boolean, city: string
 ): Promise<(ScrapeCandidate & { _audit?: AuditResult; resolvedEmail?: string | null })[]> {
   let pool = candidates;
   if (leadType === "no_website") pool = pool.filter((c) => !c.website);
   else if (leadType === "has_website" || leadType === "needs_improvement") pool = pool.filter((c) => !!c.website);
 
-  const mustAudit = leadType === "needs_improvement" || highQuality;
+  // "no_website" always audits - that's what triggers the social (Facebook/Instagram) lookup
+  // that can resolve an email when there's no site to scrape one from.
+  const mustAudit = leadType === "needs_improvement" || leadType === "no_website" || highQuality;
   if (!mustAudit) return pool.slice(0, limit);
 
   const withoutSite = pool.filter((c) => !c.website);
   const withSite = pool.filter((c) => !!c.website);
+  const noSiteBudget = Math.min(withoutSite.length, Math.max(limit * 3, 8));
   const auditBudget = Math.min(withSite.length, Math.max(limit * 3, 8));
   const deadline = Date.now() + 35000; // stay well inside the route's 60s budget
   const chosen: (ScrapeCandidate & { _audit?: AuditResult; resolvedEmail?: string | null })[] = [];
 
-  // No website - there's nothing to crawl for a contact email, so only tag-provided emails count.
-  for (const candidate of withoutSite) {
-    if (chosen.length >= limit) break;
-    if (highQuality && !candidate.rawEmail) continue;
-    const audit = await buildAudit(candidate.name, null);
+  // No website to crawl for a contact email - the audit itself tries a free social lookup
+  // (Facebook/Instagram) and may resolve one from there instead.
+  for (const candidate of withoutSite.slice(0, noSiteBudget)) {
+    if (chosen.length >= limit || Date.now() > deadline) break;
+    const audit = await buildAudit(candidate.name, null, city);
+    const resolvedEmail = candidate.rawEmail || audit.tech?.social_email || null;
+    if (highQuality && !resolvedEmail) continue;
     const score = scoreLead({ website: null, reviews: candidate.reviews, phone: candidate.phone }, audit.problems);
-    if (!highQuality || score >= QUALITY_MIN_SCORE) chosen.push({ ...candidate, _audit: audit, resolvedEmail: candidate.rawEmail || null });
+    if (!highQuality || score >= QUALITY_MIN_SCORE) chosen.push({ ...candidate, _audit: audit, resolvedEmail });
   }
 
   for (const candidate of withSite.slice(0, auditBudget)) {
     if (chosen.length >= limit || Date.now() > deadline) break;
     try {
-      const audit = await buildAudit(candidate.name, candidate.website);
+      const audit = await buildAudit(candidate.name, candidate.website, city);
       if (leadType === "needs_improvement" && audit.problems.length === 0) continue; // site already looks fine
       if (highQuality) {
         const score = scoreLead({ website: candidate.website, reviews: candidate.reviews, phone: candidate.phone }, audit.problems);
@@ -319,7 +347,9 @@ async function queryOverpass(query: string) {
   throw lastError;
 }
 
-async function findOsmLeads(niche: string, city: string, limit: number, leadType: LeadType, highQuality: boolean): Promise<LeadRecord[]> {
+type SourceResult = { leads: LeadRecord[]; found: number; matched: number };
+
+async function findOsmLeads(niche: string, city: string, limit: number, leadType: LeadType, highQuality: boolean): Promise<SourceResult> {
   const search = new URLSearchParams({ q: `${city}, Australia`, format: "jsonv2", limit: "1" });
   const places = await fetchJson("Nominatim", `https://nominatim.openstreetmap.org/search?${search}`, {}, 6000, 1);
   const place = Array.isArray(places) ? places[0] : undefined;
@@ -349,15 +379,16 @@ async function findOsmLeads(niche: string, city: string, limit: number, leadType
     })
     .filter((lead) => lead.name);
 
-  const selected = await selectByLeadType(raw, leadType, limit, highQuality);
-  return Promise.all(selected.map(async (lead) => ({
+  const selected = await selectByLeadType(raw, leadType, limit, highQuality, city);
+  const leads = await Promise.all(selected.map(async (lead) => ({
     placeId: lead.placeId, name: lead.name, niche, city, website: lead.website, phone: lead.phone,
     email: lead.resolvedEmail !== undefined ? lead.resolvedEmail : (lead.rawEmail || await getEmail(lead.website)),
     _audit: lead._audit,
   })));
+  return { leads, found: raw.length, matched: selected.length };
 }
 
-async function findGoogleLeads(niche: string, city: string, limit: number, leadType: LeadType, highQuality: boolean): Promise<LeadRecord[]> {
+async function findGoogleLeads(niche: string, city: string, limit: number, leadType: LeadType, highQuality: boolean): Promise<SourceResult> {
   const pageSize = leadType === "any" && !highQuality ? limit : Math.min(limit * 4, 20);
   const result = await fetchJson("Google Places", "https://places.googleapis.com/v1/places:searchText", {
     method: "POST",
@@ -375,40 +406,67 @@ async function findGoogleLeads(niche: string, city: string, limit: number, leadT
     }))
     .filter((lead: any) => lead.name);
 
-  const selected = await selectByLeadType(raw, leadType, limit, highQuality);
-  return Promise.all(selected.map(async (lead) => ({
+  const selected = await selectByLeadType(raw, leadType, limit, highQuality, city);
+  const leads = await Promise.all(selected.map(async (lead) => ({
     placeId: lead.placeId, name: lead.name, niche, city, website: lead.website, phone: lead.phone,
     rating: lead.rating, reviews: lead.reviews,
     email: lead.resolvedEmail !== undefined ? lead.resolvedEmail : await getEmail(lead.website),
     _audit: lead._audit,
   })));
+  return { leads, found: raw.length, matched: selected.length };
 }
+
+// What the UI shows for "why didn't I get as many leads as I asked for": `requested` is what
+// was typed in; `found` is how many businesses Overpass/Google returned nearby; `matched` is
+// how many of those passed the lead-type/quality filter; `duplicates` is how many of the
+// matches were already in the leads table (same email/website/place_id - skipped, not lost);
+// `added` is what's actually new. added <= matched <= found, always, and the gaps are real
+// data, not a bug - a thin niche/city or a strict filter can leave `found` itself small.
+export type FindResult = { added: number; duplicates: number; matched: number; found: number; requested: number };
 
 // Free-first lead sourcing: OpenStreetMap (Nominatim + Overpass) needs no API key and has no
 // usage cost. Google Places only runs as a fallback, and only if a key is configured and OSM
 // came back empty for this niche/city. `highQuality` is best-effort, not a guarantee - it keeps
 // only leads with a resolved email + phone that score at least QUALITY_MIN_SCORE.
-export async function findLeads(niche: string, city: string, limit = 10, leadType: LeadType = "any", highQuality = false) {
+export async function findLeads(niche: string, city: string, limit = 10, leadType: LeadType = "any", highQuality = false): Promise<FindResult> {
   if (!niche?.trim() || !city?.trim()) throw new Error("Enter both a niche and a city to find leads.");
   const boundedLimit = Math.max(1, Math.min(MAX_LEADS, Math.trunc(limit) || 10));
   const googleEnabled = Boolean(process.env.GOOGLE_PLACES_KEY?.trim());
 
-  let added = 0;
+  let osm: SourceResult | null = null;
   let osmError: unknown;
   try {
-    added = await insertLeads(await findOsmLeads(niche.trim(), city.trim(), boundedLimit, leadType, highQuality));
+    osm = await findOsmLeads(niche.trim(), city.trim(), boundedLimit, leadType, highQuality);
   } catch (err) {
     osmError = err;
   }
-  if (added > 0) return added;
-  if (!googleEnabled) {
-    if (osmError) throw osmError;
-    return added;
+
+  if (osm) {
+    const ins = await insertLeads(osm.leads);
+    if (ins.added > 0 || !googleEnabled) {
+      return { added: ins.added, duplicates: ins.duplicates, matched: osm.matched, found: osm.found, requested: boundedLimit };
+    }
+    // OSM succeeded but every match was already in the table - try Google for something new,
+    // instead of reporting zero when a different source might still turn one up.
+    try {
+      const google = await findGoogleLeads(niche.trim(), city.trim(), boundedLimit, leadType, highQuality);
+      const ginsert = await insertLeads(google.leads);
+      return {
+        added: ginsert.added, duplicates: ins.duplicates + ginsert.duplicates,
+        matched: osm.matched + google.matched, found: osm.found + google.found, requested: boundedLimit,
+      };
+    } catch {
+      return { added: 0, duplicates: ins.duplicates, matched: osm.matched, found: osm.found, requested: boundedLimit };
+    }
   }
-  // OSM came back empty or errored out (its free public mirrors are occasionally slow/down) -
-  // fall back to the paid Google Places API if a key is configured, instead of surfacing the OSM error.
+
+  // OSM errored before returning anything usable (its free public mirrors are occasionally
+  // slow/down) - fall back to the paid Google Places API if a key is configured.
+  if (!googleEnabled) throw osmError;
   try {
-    return await insertLeads(await findGoogleLeads(niche.trim(), city.trim(), boundedLimit, leadType, highQuality));
+    const google = await findGoogleLeads(niche.trim(), city.trim(), boundedLimit, leadType, highQuality);
+    const ginsert = await insertLeads(google.leads);
+    return { added: ginsert.added, duplicates: ginsert.duplicates, matched: google.matched, found: google.found, requested: boundedLimit };
   } catch (googleError) {
     throw osmError || googleError;
   }
@@ -429,8 +487,8 @@ export async function autoFindLeads(limitPerPair?: number, leadType?: LeadType, 
   const limit = limitPerPair ?? (Number(await getSetting("autopilot_limit", "10")) || 10);
   const type = leadType ?? ((await getSetting("autopilot_lead_type", "any")) as LeadType);
   const quality = highQuality ?? (await getSetting("autopilot_quality", "0")) === "1";
-  const added = await findLeads(niche, city, limit, type, quality);
-  return { niche, city, added };
+  const result = await findLeads(niche, city, limit, type, quality);
+  return { niche, city, ...result };
 }
 
 function parseCsv(text: string): string[][] {

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { motion } from "motion/react";
 import { Eye, EyeOff, AlertTriangle } from "lucide-react";
 
 function PasswordField({ label, value, onChange, minLength, autoFocus }: { label: string; value: string; onChange: (v: string) => void; minLength?: number; autoFocus?: boolean }) {
@@ -55,7 +56,9 @@ export default function Login() {
 
   return (
     <div className="login-shell">
-      <form className="card login-card" onSubmit={submit}>
+      <motion.form className="card login-card" onSubmit={submit}
+        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, ease: [0.22, 0.9, 0.3, 1] }}>
         <div className="login-logo">IR</div>
         <h1>IT Reliable</h1>
         <p className="hint">
@@ -82,7 +85,7 @@ export default function Login() {
           {busy ? "Please wait..." : needsSetup ? "Create admin account" : "Sign in"}
         </button>
         {needsSetup && <p className="hint" style={{ marginTop: 14, marginBottom: 0 }}>Use at least 8 characters. You can add teammates from the dashboard afterwards.</p>}
-      </form>
+      </motion.form>
     </div>
   );
 }
