@@ -5,7 +5,7 @@ import {
   LayoutDashboard, Bot, Users, Settings, Moon, Sun, Compass, Mail, MessageSquareText,
   FileText, Trophy, XCircle, CheckCircle2, AlertTriangle, Info, X, Menu, Search, Inbox,
   Eye, EyeOff, Workflow, Rows3, Table2, Columns3, Filter, BarChart3, PieChart as PieChartIcon,
-  Clock, RefreshCw, ArrowUpRight, TrendingDown, Activity, type LucideIcon,
+  Clock, RefreshCw, ArrowUpRight, TrendingDown, Activity, Tag, MapPin, ChevronDown, type LucideIcon,
 } from "lucide-react";
 import {
   ResponsiveContainer, LabelList, Tooltip, BarChart as RBarChart, Bar, YAxis, PieChart, Pie, Cell, Legend,
@@ -201,17 +201,18 @@ function PipelineFunnelChart({ leads }: { leads: any[] }) {
 }
 
 function StatusBarChart({ data }: { data: { label: string; value: number }[] }) {
-  const colors = useThemeColors(["--primary", "--text", "--text-muted", "--surface-2"]);
+  const colors = useThemeColors(["--primary", "--text", "--text-muted", "--surface-2", "--border"]);
   if (!data.length) return <p className="hint">No data yet.</p>;
   return (
-    <ResponsiveContainer width="100%" height={Math.max(160, data.length * 38)}>
-      <RBarChart data={data} layout="vertical" margin={{ left: 0, right: 30, top: 4, bottom: 4 }} barCategoryGap={12}>
-        <XAxis type="number" hide domain={[0, "dataMax"]} />
-        <YAxis type="category" dataKey="label" width={150} tick={{ fill: colors["--text-muted"] || "#746b5c", fontSize: 12 }} axisLine={false} tickLine={false} />
+    <ResponsiveContainer width="100%" height={300}>
+      <RBarChart data={data} margin={{ left: 0, right: 4, top: 20, bottom: data.length > 5 ? 56 : 8 }} barCategoryGap={18}>
+        <CartesianGrid vertical={false} stroke={colors["--border"] || "#e0dace"} />
+        <XAxis dataKey="label" tick={{ fill: colors["--text-muted"] || "#746b5c", fontSize: 11 }} axisLine={false} tickLine={false}
+          interval={0} angle={data.length > 5 ? -35 : 0} textAnchor={data.length > 5 ? "end" : "middle"} height={data.length > 5 ? 70 : 24} />
+        <YAxis hide domain={[0, "dataMax"]} />
         <Tooltip content={<ChartTooltip />} cursor={{ fill: colors["--surface-2"] || "#efebe3" }} />
-        <Bar dataKey="value" fill={colors["--primary"] || "#9a3f12"} radius={[0, 4, 4, 0]} isAnimationActive animationDuration={500} barSize={16}
-          background={{ fill: colors["--surface-2"] || "#efebe3", radius: 4 } as any}>
-          <LabelList dataKey="value" position="right" fill={colors["--text"] || "#19160f"} fontSize={12} fontWeight={700} />
+        <Bar dataKey="value" fill={colors["--primary"] || "#9a3f12"} radius={[4, 4, 0, 0]} isAnimationActive animationDuration={500} maxBarSize={40}>
+          <LabelList dataKey="value" position="top" fill={colors["--text"] || "#19160f"} fontSize={12} fontWeight={700} />
         </Bar>
       </RBarChart>
     </ResponsiveContainer>
@@ -351,6 +352,20 @@ function TemperaturePill({ temperature }: { temperature: string | null }) {
   if (!temperature || !TEMPERATURE_META[temperature]) return null;
   const m = TEMPERATURE_META[temperature];
   return <span className={`badge ${m.tone}`}>{m.label}</span>;
+}
+
+// A pill-styled dropdown matching the chip filters next to it, instead of the browser's bare
+// default <select> - a leading icon, custom chevron, and an "active" tint once it's not on "all".
+function FilterSelect({
+  icon: Icon, value, onChange, active, children,
+}: { icon: LucideIcon; value: string; onChange: (v: string) => void; active: boolean; children: React.ReactNode }) {
+  return (
+    <div className={`select-pill ${active ? "active" : ""}`}>
+      <Icon size={14} />
+      <select value={value} onChange={(e) => onChange(e.target.value)}>{children}</select>
+      <ChevronDown size={14} className="chev" />
+    </div>
+  );
 }
 
 function ToastStack({ toasts, dismiss }: { toasts: { id: number; type: string; text: string }[]; dismiss: (id: number) => void }) {
@@ -682,6 +697,9 @@ export default function Home() {
   const [settings, setSettings] = useState<any>({});
   const [me, setMe] = useState<{ email: string; role: string } | null>(null);
   const [team, setTeam] = useState<any[]>([]);
+  const [invites, setInvites] = useState<any[]>([]);
+  const [inviteRole, setInviteRole] = useState("staff");
+  const [copiedInvite, setCopiedInvite] = useState<number | null>(null);
   const [niche, setNiche] = useState(""), [city, setCity] = useState(""), [msg, setMsg] = useState("");
   const [howMany, setHowMany] = useState(10), [leadType, setLeadType] = useState("any");
   const [highQuality, setHighQuality] = useState(false);
@@ -719,12 +737,29 @@ export default function Home() {
     const r = await fetch("/api/users");
     if (r.ok) setTeam((await r.json()).users || []);
   };
+  const loadInvites = async () => {
+    const r = await fetch("/api/invites");
+    if (r.ok) setInvites((await r.json()).invites || []);
+  };
+  async function generateInvite() {
+    const r = await fetch("/api/invites", { method: "POST", body: JSON.stringify({ role: inviteRole }) });
+    const d = await r.json();
+    if (r.ok) { toast("success", "Invite link created"); loadInvites(); } else toast("error", d.error);
+  }
+  async function copyInvite(id: number, code: string) {
+    const link = `${window.location.origin}/signup?code=${code}`;
+    try { await navigator.clipboard.writeText(link); setCopiedInvite(id); setTimeout(() => setCopiedInvite(null), 2000); } catch {}
+  }
+  async function revokeInvite(id: number) {
+    const r = await fetch("/api/invites", { method: "DELETE", body: JSON.stringify({ id }) });
+    if (r.ok) { toast("success", "Invite revoked"); loadInvites(); }
+  }
   useEffect(() => {
     (async () => {
       await load();
       setLoading(false);
     })();
-    fetch("/api/auth").then((r) => r.json()).then((d) => { setMe(d.user || null); if (d.user?.role === "admin") loadTeam(); });
+    fetch("/api/auth").then((r) => r.json()).then((d) => { setMe(d.user || null); if (d.user?.role === "admin") { loadTeam(); loadInvites(); } });
   }, []);
   const isAdmin = me?.role === "admin";
   useEffect(() => { setPage(1); }, [search, statusFilter, websiteFilter, nicheFilter, cityFilter, tempFilter, leadsView]);
@@ -952,15 +987,21 @@ export default function Home() {
                   ))}
                 </motion.div>
 
-                <div className="panel">
-                  <h3><Activity size={15} />Contact activity, last 14 days</h3>
-                  <ActivityTrendChart leads={leads} />
+                <div className="dash-grid">
+                  <div className="panel">
+                    <h3><Filter size={15} />Pipeline funnel</h3>
+                    <PipelineFunnelChart leads={leads} />
+                    <p className="hint" style={{ marginTop: 10 }}>Based on each lead's current status - "Lost" leads are counted through Proposal sent, since that's the only stage the app lets you mark a lead Lost from.</p>
+                  </div>
+                  <div className="panel">
+                    <h3><Clock size={15} />Recent activity</h3>
+                    <RecentActivity leads={leads} />
+                  </div>
                 </div>
 
                 <div className="panel">
-                  <h3><Filter size={15} />Pipeline funnel</h3>
-                  <PipelineFunnelChart leads={leads} />
-                  <p className="hint" style={{ marginTop: 10 }}>Based on each lead's current status - "Lost" leads are counted through Proposal sent, since that's the only stage the app lets you mark a lead Lost from.</p>
+                  <h3><Activity size={15} />Contact activity, last 14 days</h3>
+                  <ActivityTrendChart leads={leads} />
                 </div>
 
                 <div className="chart-grid">
@@ -972,11 +1013,6 @@ export default function Home() {
                     <h3><PieChartIcon size={15} />Website quality breakdown</h3>
                     <WebsiteDonutChart data={websiteChartData} />
                   </div>
-                </div>
-
-                <div className="panel">
-                  <h3><Clock size={15} />Recent activity</h3>
-                  <RecentActivity leads={leads} />
                 </div>
               </>)}
 
@@ -1073,30 +1109,24 @@ export default function Home() {
               {(nicheChips.length > 2 || cityChips.length > 2) && (
                 <div className="toolbar">
                   {nicheChips.length > 2 && (
-                    <div className="row" style={{ gap: 6, margin: 0 }}>
-                      <span className="hint" style={{ minWidth: 68 }}>Category:</span>
-                      <select value={nicheFilter} onChange={(e) => setNicheFilter(e.target.value)} style={{ maxWidth: 220 }}>
-                        {nicheChips.map((n) => (
-                          <option key={n} value={n}>
-                            {n === "all" ? "All categories" : n}
-                            {n !== "all" ? ` (${leads.filter((x) => x.niche === n).length})` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <FilterSelect icon={Tag} value={nicheFilter} onChange={setNicheFilter} active={nicheFilter !== "all"}>
+                      {nicheChips.map((n) => (
+                        <option key={n} value={n}>
+                          {n === "all" ? "All categories" : n}
+                          {n !== "all" ? ` (${leads.filter((x) => x.niche === n).length})` : ""}
+                        </option>
+                      ))}
+                    </FilterSelect>
                   )}
                   {cityChips.length > 2 && (
-                    <div className="row" style={{ gap: 6, margin: 0 }}>
-                      <span className="hint" style={{ minWidth: 40 }}>City:</span>
-                      <select value={cityFilter} onChange={(e) => setCityFilter(e.target.value)} style={{ maxWidth: 220 }}>
-                        {cityChips.map((c) => (
-                          <option key={c} value={c}>
-                            {c === "all" ? "All cities" : c}
-                            {c !== "all" ? ` (${leads.filter((x) => x.city === c).length})` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <FilterSelect icon={MapPin} value={cityFilter} onChange={setCityFilter} active={cityFilter !== "all"}>
+                      {cityChips.map((c) => (
+                        <option key={c} value={c}>
+                          {c === "all" ? "All cities" : c}
+                          {c !== "all" ? ` (${leads.filter((x) => x.city === c).length})` : ""}
+                        </option>
+                      ))}
+                    </FilterSelect>
                   )}
                 </div>
               )}
@@ -1293,6 +1323,28 @@ export default function Home() {
               </div>
               <p className="hint">Staff can research, audit, draft and prepare proposals, but only an Admin can click Send on an email, follow-up, proposal or agreement.</p>
               <p className="msg">{msg}</p>
+
+              <h3 style={{ marginTop: 22 }}><Mail size={15} />Invite by link</h3>
+              <p className="hint" style={{ marginTop: 0 }}>Share a link instead of setting a password for them yourself - each link works once, for the role you pick.</p>
+              <div className="row">
+                <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
+                  <option value="staff">Staff (can't send)</option>
+                  <option value="admin">Admin (full access)</option>
+                </select>
+                <button onClick={generateInvite}>Generate invite link</button>
+              </div>
+              {invites.length > 0 && (
+                <table style={{ marginTop: 8 }}><thead><tr><th>Role</th><th>Created</th><th></th></tr></thead><tbody>
+                  {invites.map((inv) => (<tr key={inv.id}>
+                    <td><span className="badge">{inv.role}</span></td>
+                    <td><small className="hint">{timeAgo(inv.created_at)}</small></td>
+                    <td>
+                      <button className="ghost" onClick={() => copyInvite(inv.id, inv.code)}>{copiedInvite === inv.id ? "Copied" : "Copy link"}</button>
+                      <button className="alt" onClick={() => revokeInvite(inv.id)}>Revoke</button>
+                    </td>
+                  </tr>))}
+                </tbody></table>
+              )}
             </div>
           )}
 

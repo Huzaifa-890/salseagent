@@ -7,7 +7,8 @@ function secret() {
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
-  if (pathname.startsWith("/api/cron") || pathname.startsWith("/api/mockup") || pathname === "/login" || pathname === "/api/auth" || pathname === "/api/auth/setup") return NextResponse.next();
+  if (pathname.startsWith("/api/cron") || pathname.startsWith("/api/mockup") || pathname === "/login" || pathname === "/signup"
+    || pathname === "/api/auth" || pathname === "/api/auth/setup" || pathname === "/api/auth/invite") return NextResponse.next();
 
   if (process.env.VERCEL && !process.env.SESSION_SECRET && !process.env.ADMIN_PASSWORD) {
     return new NextResponse("Set SESSION_SECRET", { status: 500 });

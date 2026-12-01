@@ -53,6 +53,11 @@ function init() {
       `CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)`,
       `CREATE TABLE IF NOT EXISTS users(
         id INTEGER PRIMARY KEY, email TEXT UNIQUE, password_hash TEXT, role TEXT DEFAULT 'admin', created_at REAL)`,
+      // One-time invite links an admin generates, instead of open public signup - the code is
+      // the only credential, and it's consumed on first use so it can't be reused/shared on.
+      `CREATE TABLE IF NOT EXISTS invites(
+        id INTEGER PRIMARY KEY, code TEXT UNIQUE, role TEXT DEFAULT 'staff',
+        created_by INTEGER, created_at REAL, used_at REAL, used_by INTEGER)`,
     ]);
     // Migrate older local.db files that predate these columns.
     for (const [col, type] of Object.entries(LEAD_COLUMNS)) {
