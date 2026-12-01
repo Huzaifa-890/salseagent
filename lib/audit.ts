@@ -14,14 +14,40 @@ function screenshotUrl(website?: string | null) {
   return website ? `https://image.thum.io/get/width/1000/noanimate/${website}` : null;
 }
 
-// Pulls the business's own linked Facebook/Instagram page off its homepage HTML - skips share
-// buttons/embeds/login links so this is the page they link to, not a tracking/plugin artifact.
+// Pulls the business's own linked Facebook/Instagram page off its homepage HTML. Only looks
+// inside real <a href> links - not anywhere the domain string appears - because tracking
+// pixels (Meta Pixel's <img src="facebook.com/tr?...">, embedded in almost every WordPress
+// site) live in <img>/<script> src attributes, not <a> tags, and were getting matched as if
+// they were the business's real Facebook page.
 function firstSocialLink(html: string, domain: string): string | null {
-  const re = new RegExp(`https?:\\/\\/(?:www\\.)?${domain}\\/[A-Za-z0-9_.\\-\\/]+`, "gi");
+  const re = new RegExp(`<a\\b[^>]*\\bhref=["'](https?:\\/\\/(?:www\\.)?${domain}\\/[A-Za-z0-9_.\\-\\/]+)["']`, "gi");
   for (const m of html.matchAll(re)) {
-    if (!/sharer|dialog|plugins|login/i.test(m[0])) return m[0].replace(/\/$/, "");
+    const url = m[1];
+    if (!/\/(tr|plugins|dialog|sharer|login|share)(\/|\?|$)/i.test(url)) return url.replace(/\/$/, "");
   }
   return null;
+}
+
+// Most small-business sites keep their actual contact form on a dedicated /contact page, not
+// the homepage - checking only the homepage and reporting "no contact form on the site" was a
+// false positive on nearly every WordPress/Elementor site built this way. This follows the same
+// "try the obvious contact page" approach already used for email discovery (see getEmail in
+// lib/leads.ts), and also recognizes the common embedded-form widgets that don't use a literal
+// <form> tag.
+const FORM_SIGNS = /<form\b|gform_wrapper|wpcf7-form|hs-form|freshwidget|typeform|calendly-inline|ff-el-form|elementor-form/i;
+async function hasContactForm(website: string, homepageHtml: string): Promise<boolean> {
+  if (FORM_SIGNS.test(homepageHtml)) return true;
+  const contactLink = /<a\b[^>]*\bhref=["']([^"']*contact[^"']*)["']/i.exec(homepageHtml)?.[1];
+  const base = website.replace(/\/$/, "");
+  const candidates = [contactLink, `${base}/contact`, `${base}/contact-us`].filter((v, i, arr): v is string => !!v && arr.indexOf(v) === i);
+  for (const link of candidates.slice(0, 2)) {
+    try {
+      const url = /^https?:\/\//i.test(link) ? link : new URL(link, base + "/").toString();
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000), headers: { "User-Agent": "Mozilla/5.0" } });
+      if (FORM_SIGNS.test(await res.text())) return true;
+    } catch {}
+  }
+  return false;
 }
 
 export async function buildAudit(name: string, website?: string | null, city?: string | null): Promise<AuditResult> {
@@ -40,21 +66,38 @@ export async function buildAudit(name: string, website?: string | null, city?: s
     const r = await fetch(website, { signal: AbortSignal.timeout(15000), headers: { "User-Agent": "Mozilla/5.0" } });
     const h = await r.text(), lc = h.toLowerCase();
     const currentYear = new Date().getFullYear();
-    const copyrightYear = /(?:©|copyright)[^\d]{0,15}(\d{4})/i.exec(h)?.[1];
+    // Inlined JS/CSS libraries (animate.css, js-cookie, etc.) carry their own MIT-license
+    // "Copyright YYYY Author" comments - those were getting picked up as if they were the
+    // business's own footer copyright. Checks that should only read what a visitor actually
+    // sees use this with script/style blocks stripped out; checks that specifically need to
+    // find code (analytics/pixel/chatbot snippets) still use the full, unstripped html.
+    const visible = h.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
+    // "No analytics" used to mean "no Google Analytics specifically" - a site with only a
+    // Facebook Pixel (very common on small-business sites that run FB/IG ads) got told it had
+    // no tracking at all, which is false. Any of these counts.
+    const fbPixel = /fbq\(/.test(lc);
+    const hasAnalytics = /gtag\(|googletagmanager|google-analytics|plausible\.io|matomo|hotjar|clarity\.ms/.test(lc) || fbPixel;
+    const social = { facebook: firstSocialLink(visible, "facebook\\.com"), instagram: firstSocialLink(visible, "instagram\\.com") };
+    // Takes the latest year near "copyright"/"©", not just the first number - a common
+    // "© 2020-2026" range was otherwise read as "2020" and wrongly called stale.
+    const copyrightYears = [...visible.matchAll(/(?:©|&copy;|copyright)[^\d]{0,25}((?:\d{4}[^\d]{1,3}){1,2}\d{0,4})/gi)]
+      .flatMap((m) => (m[1].match(/\d{4}/g) || []).map(Number));
+    const copyrightYear = copyrightYears.length ? Math.max(...copyrightYears) : null;
+    const hasForm = await hasContactForm(website, h);
     Object.assign(tech, {
       load_seconds: (Date.now() - t) / 1000, https: r.url.startsWith("https"), size_kb: Math.round(h.length / 1024),
       title: /<title>([^<]*)/i.exec(h)?.[1]?.trim() || null,
-      meta_description: /name=["']description/i.test(h), h1_count: (h.match(/<h1/gi) || []).length,
-      mobile_viewport: /name=["']viewport/i.test(h), has_form: /<form/i.test(h),
-      has_whatsapp: /wa\.me|whatsapp/.test(lc), analytics: /gtag\(|googletagmanager|google-analytics/.test(lc),
-      fb_pixel: /fbq\(/.test(lc), chatbot: /tawk\.to|intercom|drift|crisp\.chat|tidio|livechat/.test(lc),
-      imgs_no_alt: (h.match(/<img(?![^>]*alt=)/gi) || []).length,
+      meta_description: /name=["']description/i.test(h), h1_count: (visible.match(/<h1/gi) || []).length,
+      mobile_viewport: /name=["']viewport/i.test(h), has_form: hasForm,
+      has_whatsapp: /wa\.me|whatsapp/.test(lc), analytics: hasAnalytics,
+      fb_pixel: fbPixel, chatbot: /tawk\.to|intercom|drift|crisp\.chat|tidio|livechat/.test(lc),
+      imgs_no_alt: (visible.match(/<img(?![^>]*alt=)/gi) || []).length,
       favicon: /rel=["'](?:shortcut )?icon["']/i.test(h),
-      social_links: /facebook\.com|instagram\.com|linkedin\.com\/company/i.test(h),
-      social: { facebook: firstSocialLink(h, "facebook\\.com"), instagram: firstSocialLink(h, "instagram\\.com") },
-      placeholder_text: /lorem ipsum/i.test(lc),
-      copyright_year: copyrightYear ? Number(copyrightYear) : null,
-      stale_copyright: copyrightYear ? Number(copyrightYear) < currentYear - 1 : false,
+      social_links: !!(social.facebook || social.instagram) || /linkedin\.com\/company/i.test(visible),
+      social,
+      placeholder_text: /lorem ipsum/i.test(visible.toLowerCase()),
+      copyright_year: copyrightYear,
+      stale_copyright: copyrightYear ? copyrightYear < currentYear - 1 : false,
     });
   } catch (e: any) { tech.error = String(e.message).slice(0, 100); }
 

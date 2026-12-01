@@ -44,7 +44,7 @@ export async function GET() {
     `SELECT id,name,city,niche,email,website,phone,rating,status,lead_score,problems,audit_json,draft_subject,draft_body,
       followups,proposal_followups,proposal_price,proposal_text,next_action,notes,first_contacted,last_contacted,
       proposal_sent_at,bounced,mockup_token,mockup_image,temperature,est_price,what_to_offer,sources,
-      email_verified,abn,abn_status,abn_name
+      email_verified,abn,abn_status,abn_name,mockup_views,mockup_last_viewed,lost_reason
      FROM leads ORDER BY id DESC LIMIT 300`);
   return Response.json({ leads, stats: await stats(), settings: await settingsPayload() });
 }
@@ -103,7 +103,7 @@ export async function POST(req: Request) {
     if (action === "send_proposal_followup") { await sendProposalFollowup(p.id, p.subject, p.body); return Response.json({ done: 1 }); }
     if (action === "won") { await markWon(p.id); return Response.json({ done: 1 }); }
     if (action === "send_agreement") { await sendAgreement(p.id, p.subject, p.body); return Response.json({ done: 1 }); }
-    if (action === "lost") { await markLost(p.id); return Response.json({ done: 1 }); }
+    if (action === "lost") { await markLost(p.id, p.reason); return Response.json({ done: 1 }); }
 
     if (action === "pause") { await setSetting("manual_pause", "1"); return Response.json({ done: 1 }); }
     if (action === "resume") { await setSetting("manual_pause", "0"); await setSetting("paused_until", "0"); return Response.json({ done: 1 }); }

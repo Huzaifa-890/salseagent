@@ -336,9 +336,9 @@ function ThemeToggle() {
   return <button className="ghost" onClick={toggle} title="Toggle theme">{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>;
 }
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({ status, reason }: { status: string; reason?: string | null }) {
   const m = STATUS_META[status] || { label: status, tone: "" };
-  return <span className={`badge ${m.tone}`}>{m.label}</span>;
+  return <span className={`badge ${m.tone}`} title={reason || undefined}>{m.label}{reason ? ` - ${reason}` : ""}</span>;
 }
 
 function ScorePill({ score }: { score: number | null }) {
@@ -363,6 +363,36 @@ function ToastStack({ toasts, dismiss }: { toasts: { id: number; type: string; t
           <button className="close" onClick={() => dismiss(t.id)}><X size={13} /></button>
         </div>
       ))}
+    </div>
+  );
+}
+
+const LOST_REASONS = ["Too expensive", "No reply", "Not interested", "Went with someone else", "Bad timing", "Other"];
+
+// A reason per lost deal, captured at the one moment it's easy to get - right when you mark it
+// lost - so patterns (which pitch keeps losing on price vs. silence) show up later instead of
+// every lost lead just saying "lost" with no context.
+function LostReasonModal({
+  lead, busy, onConfirm, onCancel,
+}: { lead: { id: number; name: string } | null; busy: boolean; onConfirm: (reason: string) => void; onCancel: () => void }) {
+  const [reason, setReason] = useState(LOST_REASONS[0]);
+  if (!lead) return null;
+  return (
+    <div className="modal-backdrop" onClick={onCancel}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <h3>Mark as lost?</h3>
+        <p className="hint">{lead.name} will be moved to the Lost status.</p>
+        <div className="field">
+          <label>Reason (helps spot patterns later)</label>
+          <select value={reason} onChange={(e) => setReason(e.target.value)}>
+            {LOST_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+          </select>
+        </div>
+        <div className="modal-actions">
+          <button className="alt" onClick={onCancel}>Cancel</button>
+          <button className="danger" disabled={busy} onClick={() => onConfirm(reason)}>{busy && <span className="spinner" />}Confirm</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -531,6 +561,12 @@ function AuditDraftModal({
                     <button type="button" className="ghost"><Eye size={14} />Open live page</button>
                   </a>
                 </p>
+                {lead.mockup_views > 0 && (
+                  <p className="hint" style={{ margin: "0 0 6px" }}>
+                    Opened {lead.mockup_views}x{lead.mockup_last_viewed ? `, last seen ${timeAgo(lead.mockup_last_viewed)}` : ""}
+                    {lead.mockup_image && " (the thum.io screenshot's own fetch counts as one open, so this starts at 1 even before the lead ever looks at it)"}
+                  </p>
+                )}
               </>
             )}
             {!confirmMockup ? (
@@ -665,6 +701,7 @@ export default function Home() {
   const LEADS_PER_PAGE = 10;
   const [toasts, setToasts] = useState<{ id: number; type: string; text: string }[]>([]);
   const [confirm, setConfirm] = useState<{ title: string; body: string; onConfirm: () => void } | null>(null);
+  const [lostFor, setLostFor] = useState<{ id: number; name: string } | null>(null);
   const [inspectId, setInspectId] = useState<number | null>(null);
 
   function toast(type: string, text: string) {
@@ -839,11 +876,7 @@ export default function Home() {
         {l.status === "proposal_sent" && (
           <div className="row">
             <button disabled={busy} onClick={() => go("Marking won", { action: "won", id: l.id })}>Won</button>
-            <button className="alt" disabled={busy} onClick={() => setConfirm({
-              title: "Mark as lost?",
-              body: `${l.name} will be moved to the Lost status.`,
-              onConfirm: () => go("Marking lost", { action: "lost", id: l.id }),
-            })}>Lost</button>
+            <button className="alt" disabled={busy} onClick={() => setLostFor({ id: l.id, name: l.name })}>Lost</button>
           </div>
         )}
       </>
@@ -1142,7 +1175,7 @@ export default function Home() {
                       <td>{l.email || "-"}</td>
                       <td><ScorePill score={l.lead_score} /></td>
                       <td><TemperaturePill temperature={l.temperature} /></td>
-                      <td><StatusBadge status={l.status} /></td>
+                      <td><StatusBadge status={l.status} reason={l.lost_reason} /></td>
                       <td><small className="hint">{l.next_action || ""}</small></td>
                       <td>
                         <button className="ghost" title="Audit website & draft email" onClick={() => setInspectId(l.id)} style={{ marginBottom: 6 }}>
@@ -1166,7 +1199,7 @@ export default function Home() {
                       </div>
                       <div className="lc-row"><span className="hint">Email</span><span>{l.email || "-"}</span></div>
                       {l.temperature && <div className="lc-row"><span className="hint">Priority</span><TemperaturePill temperature={l.temperature} /></div>}
-                      <div className="lc-row"><span className="hint">Status</span><StatusBadge status={l.status} /></div>
+                      <div className="lc-row"><span className="hint">Status</span><StatusBadge status={l.status} reason={l.lost_reason} /></div>
                       {l.next_action && <div className="lc-row"><span className="hint">Next</span><span>{l.next_action}</span></div>}
                       <div style={{ marginTop: 8 }}>
                         <button className="ghost" title="Audit website & draft email" onClick={() => setInspectId(l.id)} style={{ marginBottom: 6 }}>
@@ -1271,6 +1304,11 @@ export default function Home() {
 
       <ToastStack toasts={toasts} dismiss={dismissToast} />
       <ConfirmModal confirm={confirm} onCancel={() => setConfirm(null)} />
+      <LostReasonModal
+        lead={lostFor} busy={busy}
+        onConfirm={async (reason) => { const target = lostFor!; setLostFor(null); await go("Marking lost", { action: "lost", id: target.id, reason }); }}
+        onCancel={() => setLostFor(null)}
+      />
       <AuditDraftModal
         lead={inspectId != null ? leads.find((l) => l.id === inspectId) : null}
         isAdmin={isAdmin} busy={busy} go={go} ed={ed} get={get}

@@ -29,6 +29,9 @@ const LEAD_COLUMNS: Record<string, string> = {
   abn_status: "TEXT",
   abn_name: "TEXT",
   name_key: "TEXT",
+  mockup_views: "INTEGER DEFAULT 0",
+  mockup_last_viewed: "REAL",
+  lost_reason: "TEXT",
 };
 
 // Columns the Leads tab filters/searches by, and the one used for same-business duplicate

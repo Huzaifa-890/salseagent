@@ -127,6 +127,6 @@ export async function sendAgreement(id: number, subject?: string, body?: string)
   await q("UPDATE leads SET status='won', next_action=NULL WHERE id=?", [id]);
 }
 
-export async function markLost(id: number) {
-  await run("UPDATE leads SET status='lost', next_action=NULL WHERE id=?", [id]);
+export async function markLost(id: number, reason?: string) {
+  await run("UPDATE leads SET status='lost', lost_reason=?, next_action=NULL WHERE id=?", [reason?.trim() || null, id]);
 }
