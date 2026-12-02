@@ -1,0 +1,28 @@
+{
+  "name": "sales-agent",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.14.0",
+    "imapflow": "^1.0.164",
+    "lucide-react": "^1.80.0",
+    "mailparser": "^3.7.1",
+    "motion": "^14.14.0",
+    "next": "^15.0.0",
+    "nodemailer": "^6.9.16",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "recharts": "^3.11.3"
+  },
+  "devDependencies": {
+    "@types/mailparser": "^3.4.5",
+    "@types/node": "^22.0.0",
+    "@types/nodemailer": "^6.4.17",
+    "@types/react": "^19.0.0",
+    "typescript": "^5.6.0"
+  }
+}
