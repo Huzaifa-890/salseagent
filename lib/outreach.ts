@@ -28,7 +28,8 @@ async function getTransport() {
 export async function sendMail(to: string, subject: string, body: string, report?: string, inReplyTo?: string) {
   const { tx, test } = await getTransport();
   const info = await tx.sendMail({
-    from: `${e.FROM_NAME} <${e.SMTP_USER || "test@ethereal.email"}>`, to, subject, inReplyTo, references: inReplyTo,
+    from: `${e.FROM_NAME} <${e.FROM_EMAIL || e.SMTP_USER || "test@ethereal.email"}>`,
+    replyTo: e.FROM_EMAIL || e.SMTP_USER, to, subject, inReplyTo, references: inReplyTo,
     text: `${body}\n\n--\n${e.FROM_NAME}\n${e.COMPANY}\n${e.BUSINESS_ADDRESS}\nIf you'd rather not hear from me, just reply "unsubscribe".`,
     attachments: report ? [{ filename: "Free_Audit_Report.md", content: report }] : [],
   });
