@@ -73,7 +73,14 @@ function draft(l: any, stage: number) {
   const problems = a.problems || [];
   const social = a.tech?.social;
   const booking = e.BOOKING_LINK?.trim();
-  const cta = booking ? `\n\nWould a short 15-min call be useful?\n${booking}` : "\n\nWould a short call be useful?";
+  const website = e.WEBSITE_URL?.trim();
+  const phone = e.CONTACT_PHONE?.trim();
+  const contact = [website, phone].filter(Boolean).join(" · ");
+  const cta = booking
+    ? `\n\nWould a short 15-min call be useful?\n${booking}`
+    : contact
+      ? `\n\nWould a short call be useful? Reach us here:\n${contact}`
+      : "\n\nWould a short call be useful?";
 
   if (stage === 0) {
     // No website - lead with branding, not a generic site-issues list, and frame it around
