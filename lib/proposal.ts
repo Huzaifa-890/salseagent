@@ -38,13 +38,15 @@ export async function draftProposal(id: number, needs: { pages?: string; feature
   const scope = [...pages.map((p) => `${p} page`), ...features];
 
   const booking = e.BOOKING_LINK?.trim();
+  const contact = [e.WEBSITE_URL?.trim(), e.CONTACT_PHONE?.trim()].filter(Boolean).join(" · ");
+  const callLine = booking ? `:\n${booking}` : contact ? `:\n${contact}` : ".";
   const body = [
     `Hi,`,
     `Here's a proposal for ${l.name}:`,
     `Scope: ${scope.join(", ")}.`,
     `Price: AUD $${price}. Timeline: ${timeline}.`,
     `Included: ${included.join(", ")}.`,
-    `Happy to adjust scope or answer questions - a short call works too${booking ? `:\n${booking}` : "."}`,
+    `Happy to adjust scope or answer questions - a short call works too${callLine}`,
   ].join("\n\n");
 
   const proposalJson = { scope, price: `AUD $${price}`, timeline, included, body };
@@ -75,8 +77,9 @@ export async function proposalFollowups() {
     if (!l.proposal_sent_at || NOW() - Number(l.proposal_sent_at) < PROPOSAL_FOLLOWUP_DUE_DAYS[stage] * DAY) continue;
     try {
       const booking = e.BOOKING_LINK?.trim();
+      const contact = [e.WEBSITE_URL?.trim(), e.CONTACT_PHONE?.trim()].filter(Boolean).join(" · ");
       const subject = `Re: Proposal: ${e.COMPANY} for ${l.name}`;
-      const body = `Hi,\n\nJust checking in on the proposal I sent over - happy to answer any questions or adjust the scope.${booking ? `\n\nA short call works too:\n${booking}` : ""}`;
+      const body = `Hi,\n\nJust checking in on the proposal I sent over - happy to answer any questions or adjust the scope.${booking ? `\n\nA short call works too:\n${booking}` : contact ? `\n\nA short call works too:\n${contact}` : ""}`;
       if (process.env.FOLLOWUP_AUTOSEND === "1") {
         await proposalGuard(l.email);
         await sendMail(l.email, subject, body);
