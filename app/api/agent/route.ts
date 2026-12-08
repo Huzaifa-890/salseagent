@@ -1,4 +1,4 @@
-import { q, getSetting, setSetting } from "@/lib/db";
+import { q, run, getSetting, setSetting } from "@/lib/db";
 import { findLeads, autoFindLeads, importLeadsCsv, LEAD_TYPES, type LeadType } from "@/lib/leads";
 
 function sanitizeLeadType(v: any): LeadType {
@@ -49,7 +49,8 @@ export async function GET() {
   return Response.json({ leads, stats: await stats(), settings: await settingsPayload() });
 }
 
-const ADMIN_ONLY_ACTIONS = new Set(["send", "send_followup", "send_proposal", "send_proposal_followup", "send_agreement"]);
+const ADMIN_ONLY_ACTIONS = new Set(["send", "send_followup", "send_proposal", "send_proposal_followup", "send_agreement", "delete", "bulk_delete"]);
+const BULK_EDITABLE_FIELDS = new Set(["status", "niche", "city", "temperature", "notes"]);
 
 export async function POST(req: Request) {
   const { action, ...p } = await req.json();
@@ -92,6 +93,35 @@ export async function POST(req: Request) {
     if (action === "send") { await sendDraft(p.id, p.subject, p.body); return Response.json({ done: 1 }); }
     if (action === "send_followup") { await sendFollowup(p.id, p.subject, p.body); return Response.json({ done: 1 }); }
     if (action === "skip") { await q("UPDATE leads SET status='skipped' WHERE id=?", [p.id]); return Response.json({ done: 0 }); }
+    // Permanent - removes the lead itself plus every row elsewhere that points at it
+    // (send history, bounce record by email), so nothing orphaned lingers in other tabs.
+    if (action === "delete") {
+      if (!p.id) return Response.json({ error: "A lead id is required" }, { status: 400 });
+      const [lead] = await q("SELECT email FROM leads WHERE id=?", [p.id]);
+      if (!lead) return Response.json({ error: "Lead not found" }, { status: 404 });
+      await run("DELETE FROM sends WHERE lead_id=?", [p.id]);
+      if (lead.email) await run("DELETE FROM bounces WHERE email=?", [lead.email]);
+      await run("DELETE FROM leads WHERE id=?", [p.id]);
+      return Response.json({ done: 1 });
+    }
+    if (action === "bulk_delete") {
+      const ids = Array.isArray(p.ids) ? p.ids.map(Number).filter(Boolean) : [];
+      if (!ids.length) return Response.json({ error: "No leads selected" }, { status: 400 });
+      const placeholders = ids.map(() => "?").join(",");
+      const emails = (await q(`SELECT email FROM leads WHERE id IN (${placeholders})`, ids)).map((r) => r.email).filter(Boolean);
+      await run(`DELETE FROM sends WHERE lead_id IN (${placeholders})`, ids);
+      if (emails.length) await run(`DELETE FROM bounces WHERE email IN (${emails.map(() => "?").join(",")})`, emails);
+      await run(`DELETE FROM leads WHERE id IN (${placeholders})`, ids);
+      return Response.json({ done: ids.length });
+    }
+    if (action === "bulk_update") {
+      const ids = Array.isArray(p.ids) ? p.ids.map(Number).filter(Boolean) : [];
+      if (!ids.length) return Response.json({ error: "No leads selected" }, { status: 400 });
+      if (!BULK_EDITABLE_FIELDS.has(p.field)) return Response.json({ error: "That field can't be bulk-edited" }, { status: 400 });
+      const placeholders = ids.map(() => "?").join(",");
+      await run(`UPDATE leads SET ${p.field}=? WHERE id IN (${placeholders})`, [p.value ?? "", ...ids]);
+      return Response.json({ done: ids.length });
+    }
     if (action === "replies") return Response.json({ replies: await checkReplies(), done: 0 });
     if (action === "notes") { await q("UPDATE leads SET notes=? WHERE id=?", [p.notes, p.id]); return Response.json({ done: 1 }); }
 

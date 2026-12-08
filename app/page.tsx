@@ -721,6 +721,10 @@ export default function Home() {
   const [confirm, setConfirm] = useState<{ title: string; body: string; onConfirm: () => void } | null>(null);
   const [lostFor, setLostFor] = useState<{ id: number; name: string } | null>(null);
   const [inspectId, setInspectId] = useState<number | null>(null);
+  const [showAllLeads, setShowAllLeads] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkField, setBulkField] = useState("status");
+  const [bulkValue, setBulkValue] = useState("");
 
   function toast(type: string, text: string) {
     const id = Date.now() + Math.random();
@@ -811,6 +815,46 @@ export default function Home() {
     if (r.ok) { setMsg("Team member added"); toast("success", "Team member added"); setEdits({ ...edits, [-2]: {} }); loadTeam(); }
     else { setMsg("Error: " + d.error); toast("error", d.error); }
   }
+  function toggleSelect(id: number) {
+    setSelectedIds((s) => {
+      const next = new Set(s);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  }
+  function toggleSelectAllOnPage() {
+    const pageIds = pagedLeads.map((l) => l.id);
+    const allSelected = pageIds.every((id) => selectedIds.has(id));
+    setSelectedIds((s) => {
+      const next = new Set(s);
+      pageIds.forEach((id) => (allSelected ? next.delete(id) : next.add(id)));
+      return next;
+    });
+  }
+  function confirmBulkDelete() {
+    const n = selectedIds.size;
+    setConfirm({
+      title: `Delete ${n} lead${n === 1 ? "" : "s"}?`,
+      body: "Permanently removes them and their send history everywhere in the app. This can't be undone.",
+      onConfirm: async () => {
+        await go("Deleting", { action: "bulk_delete", ids: Array.from(selectedIds) });
+        setSelectedIds(new Set());
+      },
+    });
+  }
+  async function applyBulkEdit() {
+    if (!bulkValue.trim() && bulkField !== "notes") return toast("error", "Enter a value to apply");
+    await go("Updating", { action: "bulk_update", ids: Array.from(selectedIds), field: bulkField, value: bulkValue });
+    setSelectedIds(new Set());
+    setBulkValue("");
+  }
+  function confirmDeleteLead(l: any) {
+    setConfirm({
+      title: "Delete this lead?",
+      body: `Permanently removes ${l.name} and its send history everywhere in the app. This can't be undone.`,
+      onConfirm: () => go("Deleting", { action: "delete", id: l.id }),
+    });
+  }
   function confirmRemoveTeamMember(u: any) {
     setConfirm({
       title: "Remove team member?",
@@ -861,7 +905,7 @@ export default function Home() {
   const boardColumns = Object.keys(STATUS_META).filter((s) => boardLeads.some((l) => l.status === s));
   const totalPages = Math.max(1, Math.ceil(visibleLeads.length / LEADS_PER_PAGE));
   const currentPage = Math.min(page, totalPages);
-  const pagedLeads = visibleLeads.slice((currentPage - 1) * LEADS_PER_PAGE, currentPage * LEADS_PER_PAGE);
+  const pagedLeads = showAllLeads ? visibleLeads : visibleLeads.slice((currentPage - 1) * LEADS_PER_PAGE, currentPage * LEADS_PER_PAGE);
 
   const statusChartData = statusChips.filter((s) => s !== "all")
     .map((s) => ({ label: STATUS_META[s]?.label || s, value: leads.filter((l) => l.status === s).length }))
@@ -912,6 +956,12 @@ export default function Home() {
           <div className="row">
             <button disabled={busy} onClick={() => go("Marking won", { action: "won", id: l.id })}>Won</button>
             <button className="alt" disabled={busy} onClick={() => setLostFor({ id: l.id, name: l.name })}>Lost</button>
+          </div>
+        )}
+
+        {isAdmin && (
+          <div className="row">
+            <button className="alt" disabled={busy} onClick={() => confirmDeleteLead(l)}>Delete lead</button>
           </div>
         )}
       </>
@@ -1198,9 +1248,42 @@ export default function Home() {
                   </div>
                 </div>
               ) : (<>
+                {selectedIds.size > 0 && (
+                  <div className="toolbar bulk-toolbar">
+                    <span className="hint">{selectedIds.size} selected</span>
+                    <select style={{ width: "auto" }} value={bulkField} onChange={(e) => { setBulkField(e.target.value); setBulkValue(""); }}>
+                      <option value="status">Status</option>
+                      <option value="niche">Niche</option>
+                      <option value="city">City</option>
+                      <option value="temperature">Priority</option>
+                      <option value="notes">Notes</option>
+                    </select>
+                    {bulkField === "status" ? (
+                      <select style={{ width: "auto" }} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}>
+                        <option value="">Choose...</option>
+                        {Object.keys(STATUS_META).map((s) => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
+                      </select>
+                    ) : bulkField === "temperature" ? (
+                      <select style={{ width: "auto" }} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}>
+                        <option value="">Choose...</option>
+                        <option value="hot">Hot</option>
+                        <option value="warm">Warm</option>
+                        <option value="cold">Cold</option>
+                      </select>
+                    ) : (
+                      <input style={{ width: "auto", minWidth: 150 }} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} placeholder={`New ${bulkField}`} />
+                    )}
+                    <button disabled={busy} onClick={applyBulkEdit}>Apply to {selectedIds.size}</button>
+                    {isAdmin && <button className="alt" disabled={busy} onClick={confirmBulkDelete}>Delete {selectedIds.size}</button>}
+                    <button className="ghost" disabled={busy} onClick={() => setSelectedIds(new Set())}>Clear</button>
+                  </div>
+                )}
                 <div className="table-wrap card">
-                  <table><thead><tr><th>Business</th><th>Email</th><th>Score</th><th>Priority</th><th>Status</th><th>Next action</th><th></th></tr></thead><tbody>
+                  <table><thead><tr>
+                    <th><input type="checkbox" style={{ width: "auto", margin: 0 }} checked={pagedLeads.length > 0 && pagedLeads.every((l) => selectedIds.has(l.id))} onChange={toggleSelectAllOnPage} /></th>
+                    <th>Business</th><th>Email</th><th>Score</th><th>Priority</th><th>Status</th><th>Next action</th><th></th></tr></thead><tbody>
                     {pagedLeads.map((l) => (<tr key={l.id}>
+                      <td><input type="checkbox" style={{ width: "auto", margin: 0 }} checked={selectedIds.has(l.id)} onChange={() => toggleSelect(l.id)} /></td>
                       <td>{l.name}<br /><small className="hint">{l.city} {l.rating ? "★" + l.rating : ""}</small></td>
                       <td>{l.email || "-"}</td>
                       <td><ScorePill score={l.lead_score} /></td>
@@ -1221,6 +1304,7 @@ export default function Home() {
                   {pagedLeads.map((l) => (
                     <div className="lead-card" key={l.id}>
                       <div className="lc-top">
+                        <input type="checkbox" checked={selectedIds.has(l.id)} onChange={() => toggleSelect(l.id)} style={{ width: "auto", margin: 0, marginRight: 8 }} />
                         <div>
                           <div className="lc-name">{l.name}</div>
                           <div className="lc-meta">{l.city} {l.rating ? "★" + l.rating : ""}</div>
@@ -1243,15 +1327,18 @@ export default function Home() {
 
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <span className="hint">
-                    {(currentPage - 1) * LEADS_PER_PAGE + 1}-{Math.min(currentPage * LEADS_PER_PAGE, visibleLeads.length)} of {visibleLeads.length} leads
+                    {showAllLeads ? `All ${visibleLeads.length}` : `${(currentPage - 1) * LEADS_PER_PAGE + 1}-${Math.min(currentPage * LEADS_PER_PAGE, visibleLeads.length)} of ${visibleLeads.length}`} leads
                   </span>
-                  {totalPages > 1 && (
-                    <div className="row" style={{ margin: 0 }}>
+                  <div className="row" style={{ margin: 0 }}>
+                    {!showAllLeads && totalPages > 1 && (<>
                       <button className="ghost" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
                       <span className="hint">Page {currentPage} of {totalPages}</span>
                       <button className="ghost" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>Next</button>
-                    </div>
-                  )}
+                    </>)}
+                    <button className="ghost" onClick={() => { setShowAllLeads((v) => !v); setPage(1); }}>
+                      {showAllLeads ? "Paginate again" : "Show all on one page"}
+                    </button>
+                  </div>
                 </div>
               </>)}
           </>)}
