@@ -1,5 +1,7 @@
 import { run, getSetting, setSetting } from "./db";
 import { buildAudit, scoreLead, classifyLead, discoverySource, type AuditResult } from "./audit";
+import { emailDomainAcceptsMail } from "./emailVerify";
+import { lookupAbn } from "./abn";
 
 const EMAIL = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const VALID_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -8,9 +10,9 @@ const UA = { "User-Agent": "AI-Sales-Agent/1.0", Accept: "application/json" };
 const MAX_LEADS = 20;
 const MAX_CSV_ROWS = 500;
 const INSERT_LEAD_SQL = `INSERT OR IGNORE INTO leads(
-  place_id,name,niche,city,website,phone,email,rating,reviews,status,name_key
+  place_id,name,niche,city,website,phone,email,rating,reviews,status,name_key,address
 )
-SELECT ?,?,?,?,?,?,?,?,?,?,?
+SELECT ?,?,?,?,?,?,?,?,?,?,?,?
 WHERE NOT EXISTS (
   SELECT 1 FROM leads WHERE email=? OR website=? OR (name_key!='' AND city=? AND name_key=?)
 )`;
@@ -43,6 +45,20 @@ export const LEAD_TYPES: LeadType[] = ["any", "no_website", "has_website", "need
 // most contactable subset rather than every match for the niche/city.
 const QUALITY_MIN_SCORE = 7;
 
+// Two real (not just heuristic) legitimacy checks for "high quality" mode: the resolved
+// email's domain must actually be able to receive mail (catches dead/typo'd domains a regex
+// can't), and - when ABN_LOOKUP_GUID is configured - a confident ABN name match that comes
+// back explicitly "Cancelled" is a strong real-world signal the business has closed, so that
+// alone disqualifies it. A low-confidence/no ABN match is inconclusive, not disqualifying -
+// the free government register doesn't cover every small business, so absence of a match
+// isn't evidence of absence.
+async function isVerifiedLegit(email: string, name: string): Promise<boolean> {
+  if (!(await emailDomainAcceptsMail(email))) return false;
+  const abn = await lookupAbn(name).catch(() => null);
+  if (abn?.status === "Cancelled") return false;
+  return true;
+}
+
 type LeadRecord = {
   placeId: string | null;
   name: string;
@@ -53,6 +69,8 @@ type LeadRecord = {
   email?: string | null;
   rating?: number | null;
   reviews?: number | null;
+  address?: string | null;
+  emailVerified?: boolean | null;
   _audit?: AuditResult;
 };
 
@@ -155,7 +173,7 @@ async function insertLeads(leads: LeadRecord[]): Promise<InsertResult> {
     const key = nameKey(lead.name);
     const result = await run(INSERT_LEAD_SQL, [
       lead.placeId, lead.name, lead.niche, lead.city, website, phone,
-      email, lead.rating ?? null, lead.reviews ?? null, status, key,
+      email, lead.rating ?? null, lead.reviews ?? null, status, key, lead.address?.trim() || null,
       email, website, lead.city, key,
     ]);
     const rowsAffected = Number(result.rowsAffected);
@@ -165,8 +183,10 @@ async function insertLeads(leads: LeadRecord[]): Promise<InsertResult> {
     if (rowsAffected > 0 && audit && lead.placeId) {
       const score = scoreLead({ website, reviews: lead.reviews, phone }, audit.problems);
       const c = classifyLead({ email, phone, website }, audit, discoverySource(lead.placeId));
-      await run("UPDATE leads SET audit_json=?, lead_score=?, problems=?, temperature=?, est_price=?, what_to_offer=?, sources=? WHERE place_id=?",
-        [JSON.stringify(audit), score, audit.problems.map((p) => p.issue).join("; "), c.temperature, c.est_price, c.what_to_offer, c.sources, lead.placeId]);
+      const facebook = audit.tech?.social?.facebook || null, instagram = audit.tech?.social?.instagram || null;
+      const emailVerified = lead.emailVerified === undefined ? null : lead.emailVerified === null ? null : lead.emailVerified ? 1 : 0;
+      await run("UPDATE leads SET audit_json=?, lead_score=?, problems=?, temperature=?, est_price=?, what_to_offer=?, sources=?, facebook=?, instagram=?, email_verified=? WHERE place_id=?",
+        [JSON.stringify(audit), score, audit.problems.map((p) => p.issue).join("; "), c.temperature, c.est_price, c.what_to_offer, c.sources, facebook, instagram, emailVerified, lead.placeId]);
     }
   }
   // A lead that didn't insert wasn't dropped silently - the UNIQUE(place_id) constraint or the
@@ -176,8 +196,21 @@ async function insertLeads(leads: LeadRecord[]): Promise<InsertResult> {
 
 type ScrapeCandidate = {
   placeId: string; name: string; website: string | null; phone: string | null;
-  rawEmail?: string | null; rating?: number | null; reviews?: number | null;
+  rawEmail?: string | null; rating?: number | null; reviews?: number | null; address?: string | null;
 };
+
+// Builds a readable street address from OSM's separate addr:* tags when there's no single
+// addr:full tag already - most OSM-tagged businesses only carry the split form.
+function osmAddress(tags: Record<string, string>): string | null {
+  if (tags["addr:full"]) return tags["addr:full"];
+  const parts = [
+    [tags["addr:housenumber"], tags["addr:street"]].filter(Boolean).join(" "),
+    tags["addr:suburb"] || tags["addr:city"],
+    tags["addr:state"],
+    tags["addr:postcode"],
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : null;
+}
 
 // Filters a raw candidate pool down to the requested lead type and, when `highQuality` is
 // set, down further to businesses that are actually reachable (a resolved email - required,
@@ -187,7 +220,7 @@ type ScrapeCandidate = {
 // needed: for "needs_improvement", or for any type once quality scoring requires it.
 async function selectByLeadType(
   candidates: ScrapeCandidate[], leadType: LeadType, limit: number, highQuality: boolean, city: string
-): Promise<(ScrapeCandidate & { _audit?: AuditResult; resolvedEmail?: string | null })[]> {
+): Promise<(ScrapeCandidate & { _audit?: AuditResult; resolvedEmail?: string | null; emailVerified?: boolean | null })[]> {
   let pool = candidates;
   if (leadType === "no_website") pool = pool.filter((c) => !c.website);
   else if (leadType === "has_website" || leadType === "needs_improvement") pool = pool.filter((c) => !!c.website);
@@ -202,7 +235,7 @@ async function selectByLeadType(
   const noSiteBudget = Math.min(withoutSite.length, Math.max(limit * 3, 8));
   const auditBudget = Math.min(withSite.length, Math.max(limit * 3, 8));
   const deadline = Date.now() + 35000; // stay well inside the route's 60s budget
-  const chosen: (ScrapeCandidate & { _audit?: AuditResult; resolvedEmail?: string | null })[] = [];
+  const chosen: (ScrapeCandidate & { _audit?: AuditResult; resolvedEmail?: string | null; emailVerified?: boolean | null })[] = [];
 
   // No website to crawl for a contact email - the audit itself tries a free social lookup
   // (Facebook/Instagram) and may resolve one from there instead.
@@ -211,8 +244,10 @@ async function selectByLeadType(
     const audit = await buildAudit(candidate.name, null, city);
     const resolvedEmail = candidate.rawEmail || audit.tech?.social_email || null;
     if (highQuality && !resolvedEmail) continue;
+    const verified = highQuality && resolvedEmail ? await isVerifiedLegit(resolvedEmail, candidate.name) : null;
+    if (highQuality && resolvedEmail && !verified) continue;
     const score = scoreLead({ website: null, reviews: candidate.reviews, phone: candidate.phone }, audit.problems);
-    if (!highQuality || score >= QUALITY_MIN_SCORE) chosen.push({ ...candidate, _audit: audit, resolvedEmail });
+    if (!highQuality || score >= QUALITY_MIN_SCORE) chosen.push({ ...candidate, _audit: audit, resolvedEmail, emailVerified: verified });
   }
 
   for (const candidate of withSite.slice(0, auditBudget)) {
@@ -225,9 +260,10 @@ async function selectByLeadType(
         if (score < QUALITY_MIN_SCORE) continue;
         const email = candidate.rawEmail || await getEmail(candidate.website);
         if (!email) continue; // not actually contactable - doesn't count as a quality lead
-        chosen.push({ ...candidate, _audit: audit, resolvedEmail: email });
+        if (!(await isVerifiedLegit(email, candidate.name))) continue;
+        chosen.push({ ...candidate, _audit: audit, resolvedEmail: email, emailVerified: true });
       } else {
-        chosen.push({ ...candidate, _audit: audit });
+        chosen.push({ ...candidate, _audit: audit, emailVerified: null });
       }
     } catch {}
   }
@@ -360,30 +396,44 @@ async function findOsmLeads(niche: string, city: string, limit: number, leadType
 
   const normalizedNiche = niche.trim().toLowerCase();
   const filters = CATEGORY_TAGS[normalizedNiche] || [`["name"~"${escapeRegex(niche.trim())}",i]`];
-  const selectors = filters.map((filter) => `nwr(around:10000,${lat},${lon})${filter};`).join("");
   // Filtering by website presence/quality happens after the raw fetch, so pull a bigger
   // candidate pool than `limit` whenever a specific lead type or quality filter was requested.
   const rawPoolSize = leadType === "any" && !highQuality ? limit * 3 : limit * 6;
-  const query = `[out:json][timeout:15];(${selectors});out center tags ${Math.min(rawPoolSize, 60)};`;
-  const result = await queryOverpass(query);
+  const poolCap = Math.min(rawPoolSize, 60);
 
-  const elements = Array.isArray(result.elements) ? result.elements : [];
-  const raw = elements
-    .map((element: any) => {
+  // A thin niche/city at 10km can leave the quality/type filter with too few candidates to
+  // ever reach `limit`, even though real matches exist further out - widen the search radius
+  // (instead of giving up after one query) until the raw pool looks big enough or time runs low.
+  const seen = new Set<string>();
+  const raw: { placeId: string; name: string; website: string | null; phone: string | null; rawEmail: string | null; address: string | null }[] = [];
+  const widenDeadline = Date.now() + 20000; // leaves the rest of the route's 60s budget for selectByLeadType's own audits
+  for (const radius of [10000, 25000, 50000]) {
+    if (raw.length >= poolCap || Date.now() > widenDeadline) break;
+    const selectors = filters.map((filter) => `nwr(around:${radius},${lat},${lon})${filter};`).join("");
+    const query = `[out:json][timeout:15];(${selectors});out center tags ${poolCap};`;
+    let result: any;
+    try { result = await queryOverpass(query); } catch (err) { if (!raw.length) throw err; break; }
+    const elements = Array.isArray(result.elements) ? result.elements : [];
+    for (const element of elements) {
+      const placeId = `osm:${element.type}:${element.id}`;
+      if (seen.has(placeId)) continue;
       const tags = element.tags || {};
-      const website = normalizeWebsite(tags.website || tags["contact:website"]);
-      return {
-        placeId: `osm:${element.type}:${element.id}`, name: tags.name || "", website,
+      const name = tags.name || "";
+      if (!name) continue;
+      seen.add(placeId);
+      raw.push({
+        placeId, name, website: normalizeWebsite(tags.website || tags["contact:website"]),
         phone: tags.phone || tags["contact:phone"] || null, rawEmail: tags.email || tags["contact:email"] || null,
-      };
-    })
-    .filter((lead) => lead.name);
+        address: osmAddress(tags),
+      });
+    }
+  }
 
   const selected = await selectByLeadType(raw, leadType, limit, highQuality, city);
   const leads = await Promise.all(selected.map(async (lead) => ({
-    placeId: lead.placeId, name: lead.name, niche, city, website: lead.website, phone: lead.phone,
+    placeId: lead.placeId, name: lead.name, niche, city, website: lead.website, phone: lead.phone, address: lead.address,
     email: lead.resolvedEmail !== undefined ? lead.resolvedEmail : (lead.rawEmail || await getEmail(lead.website)),
-    _audit: lead._audit,
+    emailVerified: lead.emailVerified ?? null, _audit: lead._audit,
   })));
   return { leads, found: raw.length, matched: selected.length };
 }
@@ -395,7 +445,7 @@ async function findGoogleLeads(niche: string, city: string, limit: number, leadT
     headers: {
       "Content-Type": "application/json",
       "X-Goog-Api-Key": process.env.GOOGLE_PLACES_KEY!.trim(),
-      "X-Goog-FieldMask": "places.id,places.displayName,places.websiteUri,places.nationalPhoneNumber,places.rating,places.userRatingCount",
+      "X-Goog-FieldMask": "places.id,places.displayName,places.websiteUri,places.nationalPhoneNumber,places.rating,places.userRatingCount,places.formattedAddress",
     },
     body: JSON.stringify({ textQuery: `${niche} in ${city}`, pageSize }),
   });
@@ -403,15 +453,16 @@ async function findGoogleLeads(niche: string, city: string, limit: number, leadT
     .map((place: any) => ({
       placeId: place.id, name: place.displayName?.text || "", website: normalizeWebsite(place.websiteUri),
       phone: place.nationalPhoneNumber || null, rating: place.rating ?? null, reviews: place.userRatingCount ?? null,
+      address: place.formattedAddress || null,
     }))
     .filter((lead: any) => lead.name);
 
   const selected = await selectByLeadType(raw, leadType, limit, highQuality, city);
   const leads = await Promise.all(selected.map(async (lead) => ({
     placeId: lead.placeId, name: lead.name, niche, city, website: lead.website, phone: lead.phone,
-    rating: lead.rating, reviews: lead.reviews,
+    rating: lead.rating, reviews: lead.reviews, address: lead.address,
     email: lead.resolvedEmail !== undefined ? lead.resolvedEmail : await getEmail(lead.website),
-    _audit: lead._audit,
+    emailVerified: lead.emailVerified ?? null, _audit: lead._audit,
   })));
   return { leads, found: raw.length, matched: selected.length };
 }
@@ -428,6 +479,10 @@ export type FindResult = { added: number; duplicates: number; matched: number; f
 // usage cost. Google Places only runs as a fallback, and only if a key is configured and OSM
 // came back empty for this niche/city. `highQuality` is best-effort, not a guarantee - it keeps
 // only leads with a resolved email + phone that score at least QUALITY_MIN_SCORE.
+// OSM runs first always (free, no key needed). When GOOGLE_PLACES_KEY is configured, Google
+// Places now tops up whatever OSM came short of `limit` by - not just a last-resort fallback
+// for "OSM found literally nothing", so a configured key actually gets used on every thin
+// OSM result instead of sitting idle until OSM fails outright.
 export async function findLeads(niche: string, city: string, limit = 10, leadType: LeadType = "any", highQuality = false): Promise<FindResult> {
   if (!niche?.trim() || !city?.trim()) throw new Error("Enter both a niche and a city to find leads.");
   const boundedLimit = Math.max(1, Math.min(MAX_LEADS, Math.trunc(limit) || 10));
@@ -441,33 +496,25 @@ export async function findLeads(niche: string, city: string, limit = 10, leadTyp
     osmError = err;
   }
 
-  if (osm) {
-    const ins = await insertLeads(osm.leads);
-    if (ins.added > 0 || !googleEnabled) {
-      return { added: ins.added, duplicates: ins.duplicates, matched: osm.matched, found: osm.found, requested: boundedLimit };
-    }
-    // OSM succeeded but every match was already in the table - try Google for something new,
-    // instead of reporting zero when a different source might still turn one up.
-    try {
-      const google = await findGoogleLeads(niche.trim(), city.trim(), boundedLimit, leadType, highQuality);
-      const ginsert = await insertLeads(google.leads);
-      return {
-        added: ginsert.added, duplicates: ins.duplicates + ginsert.duplicates,
-        matched: osm.matched + google.matched, found: osm.found + google.found, requested: boundedLimit,
-      };
-    } catch {
-      return { added: 0, duplicates: ins.duplicates, matched: osm.matched, found: osm.found, requested: boundedLimit };
-    }
+  const osmIns = osm ? await insertLeads(osm.leads) : { added: 0, duplicates: 0 };
+  const osmFound = osm?.found ?? 0, osmMatched = osm?.matched ?? 0;
+
+  if (osmIns.added >= boundedLimit || !googleEnabled) {
+    if (osm) return { added: osmIns.added, duplicates: osmIns.duplicates, matched: osmMatched, found: osmFound, requested: boundedLimit };
+    throw osmError;
   }
 
-  // OSM errored before returning anything usable (its free public mirrors are occasionally
-  // slow/down) - fall back to the paid Google Places API if a key is configured.
-  if (!googleEnabled) throw osmError;
+  // OSM came up short of the requested count (or errored outright) - ask Google Places for
+  // just the shortfall, so a paid key is only ever spent on what's actually missing.
   try {
-    const google = await findGoogleLeads(niche.trim(), city.trim(), boundedLimit, leadType, highQuality);
-    const ginsert = await insertLeads(google.leads);
-    return { added: ginsert.added, duplicates: ginsert.duplicates, matched: google.matched, found: google.found, requested: boundedLimit };
+    const google = await findGoogleLeads(niche.trim(), city.trim(), boundedLimit - osmIns.added, leadType, highQuality);
+    const gIns = await insertLeads(google.leads);
+    return {
+      added: osmIns.added + gIns.added, duplicates: osmIns.duplicates + gIns.duplicates,
+      matched: osmMatched + google.matched, found: osmFound + google.found, requested: boundedLimit,
+    };
   } catch (googleError) {
+    if (osm) return { added: osmIns.added, duplicates: osmIns.duplicates, matched: osmMatched, found: osmFound, requested: boundedLimit };
     throw osmError || googleError;
   }
 }
@@ -486,7 +533,7 @@ export async function autoFindLeads(limitPerPair?: number, leadType?: LeadType, 
   await setSetting("autopilot_idx", String((idx + 1) % pairs.length));
   const limit = limitPerPair ?? (Number(await getSetting("autopilot_limit", "10")) || 10);
   const type = leadType ?? ((await getSetting("autopilot_lead_type", "any")) as LeadType);
-  const quality = highQuality ?? (await getSetting("autopilot_quality", "0")) === "1";
+  const quality = highQuality ?? (await getSetting("autopilot_quality", "1")) === "1";
   const result = await findLeads(niche, city, limit, type, quality);
   return { niche, city, ...result };
 }
@@ -541,7 +588,10 @@ export async function importLeadsCsv(csv: unknown) {
     const value = (name: string) => cells[column[name]]?.trim() || null;
     const name = value("name");
     if (!name) throw new Error(`CSV row ${index + 2} is missing a name.`);
-    return { placeId: null, name, website: value("website"), email: value("email"), phone: value("phone"), city: value("city") || "", niche: value("niche") || "" };
+    return {
+      placeId: null, name, website: value("website"), email: value("email"), phone: value("phone"),
+      city: value("city") || "", niche: value("niche") || "", address: headers.includes("address") ? value("address") : null,
+    };
   });
   return insertLeads(leads);
 }

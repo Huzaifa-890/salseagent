@@ -1,12 +1,12 @@
 import { q } from "@/lib/db";
 
 const COLUMNS = [
-  "name", "temperature", "city", "niche", "phone", "email", "email_verified", "abn", "abn_status", "website",
-  "problems", "what_to_offer", "est_price", "status", "draft_subject", "draft_body", "sources", "lead_score",
+  "name", "temperature", "city", "address", "niche", "phone", "email", "email_verified", "abn", "abn_status", "website",
+  "facebook", "instagram", "problems", "what_to_offer", "est_price", "status", "draft_subject", "draft_body", "sources", "lead_score",
   "first_contacted", "last_contacted", "next_action", "notes",
 ] as const;
-const HEADER = ["Business", "Priority", "Location", "Type", "Phone", "Email", "Email verified", "ABN", "ABN status", "Website",
-  "What I noticed", "What to offer", "Est. price", "Status", "Pitch subject", "Pitch message (check, then send yourself)",
+const HEADER = ["Business", "Priority", "Location", "Address", "Type", "Phone", "Email", "Email verified", "ABN", "ABN status", "Website",
+  "Facebook", "Instagram", "What I noticed", "What to offer", "Est. price", "Status", "Pitch subject", "Pitch message (check, then send yourself)",
   "Sources", "Lead score", "Date of first email", "Date of last follow-up", "Next action", "Notes"];
 
 function csvCell(v: any) {

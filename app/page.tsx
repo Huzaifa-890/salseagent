@@ -468,6 +468,15 @@ function AuditDraftModal({
             <p className="hint" style={{ margin: 0 }}>
               {lead.city}{lead.website ? <> · <a href={lead.website} target="_blank" rel="noreferrer">{lead.website.replace(/^https?:\/\//, "")}</a></> : " · no website"}
             </p>
+            <p className="hint" style={{ margin: "2px 0 0" }}>
+              {lead.phone && <>{lead.phone}</>}
+              {lead.phone && lead.address && " · "}
+              {lead.address}
+              {(lead.phone || lead.address) && (lead.facebook || lead.instagram) && " · "}
+              {lead.facebook && <a href={lead.facebook} target="_blank" rel="noreferrer">Facebook</a>}
+              {lead.facebook && lead.instagram && " · "}
+              {lead.instagram && <a href={lead.instagram} target="_blank" rel="noreferrer">Instagram</a>}
+            </p>
           </div>
           <button className="ghost" onClick={onClose} style={{ padding: 6 }}><X size={16} /></button>
         </div>
@@ -702,7 +711,7 @@ export default function Home() {
   const [copiedInvite, setCopiedInvite] = useState<number | null>(null);
   const [niche, setNiche] = useState(""), [city, setCity] = useState(""), [msg, setMsg] = useState("");
   const [howMany, setHowMany] = useState(10), [leadType, setLeadType] = useState("any");
-  const [highQuality, setHighQuality] = useState(false);
+  const [highQuality, setHighQuality] = useState(true);
   const [edits, setEdits] = useState<Record<number, any>>({});
   const [tab, setTab] = useState("dashboard");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1281,11 +1290,12 @@ export default function Home() {
                 <div className="table-wrap card">
                   <table><thead><tr>
                     <th><input type="checkbox" style={{ width: "auto", margin: 0 }} checked={pagedLeads.length > 0 && pagedLeads.every((l) => selectedIds.has(l.id))} onChange={toggleSelectAllOnPage} /></th>
-                    <th>Business</th><th>Email</th><th>Score</th><th>Priority</th><th>Status</th><th>Next action</th><th></th></tr></thead><tbody>
+                    <th>Business</th><th>Email</th><th>Phone</th><th>Score</th><th>Priority</th><th>Status</th><th>Next action</th><th></th></tr></thead><tbody>
                     {pagedLeads.map((l) => (<tr key={l.id}>
                       <td><input type="checkbox" style={{ width: "auto", margin: 0 }} checked={selectedIds.has(l.id)} onChange={() => toggleSelect(l.id)} /></td>
                       <td>{l.name}<br /><small className="hint">{l.city} {l.rating ? "★" + l.rating : ""}</small></td>
                       <td>{l.email || "-"}</td>
+                      <td>{l.phone || "-"}</td>
                       <td><ScorePill score={l.lead_score} /></td>
                       <td><TemperaturePill temperature={l.temperature} /></td>
                       <td><StatusBadge status={l.status} reason={l.lost_reason} /></td>
@@ -1312,6 +1322,15 @@ export default function Home() {
                         <ScorePill score={l.lead_score} />
                       </div>
                       <div className="lc-row"><span className="hint">Email</span><span>{l.email || "-"}</span></div>
+                      {l.phone && <div className="lc-row"><span className="hint">Phone</span><span>{l.phone}</span></div>}
+                      {l.address && <div className="lc-row"><span className="hint">Address</span><span>{l.address}</span></div>}
+                      {(l.facebook || l.instagram) && (
+                        <div className="lc-row"><span className="hint">Social</span><span>
+                          {l.facebook && <a href={l.facebook} target="_blank" rel="noreferrer">Facebook</a>}
+                          {l.facebook && l.instagram && " · "}
+                          {l.instagram && <a href={l.instagram} target="_blank" rel="noreferrer">Instagram</a>}
+                        </span></div>
+                      )}
                       {l.temperature && <div className="lc-row"><span className="hint">Priority</span><TemperaturePill temperature={l.temperature} /></div>}
                       <div className="lc-row"><span className="hint">Status</span><StatusBadge status={l.status} reason={l.lost_reason} /></div>
                       {l.next_action && <div className="lc-row"><span className="hint">Next</span><span>{l.next_action}</span></div>}

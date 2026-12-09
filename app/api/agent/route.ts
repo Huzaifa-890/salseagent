@@ -33,7 +33,7 @@ async function settingsPayload() {
     autopilot_cities: await getSetting("autopilot_cities", process.env.AUTOPILOT_CITIES || ""),
     autopilot_limit: await getSetting("autopilot_limit", "10"),
     autopilot_lead_type: await getSetting("autopilot_lead_type", "any"),
-    autopilot_quality: await getSetting("autopilot_quality", "0"),
+    autopilot_quality: await getSetting("autopilot_quality", "1"),
     manual_pause: await getSetting("manual_pause", "0"),
     paused_until: await getSetting("paused_until", "0"),
   };
@@ -44,7 +44,7 @@ export async function GET() {
     `SELECT id,name,city,niche,email,website,phone,rating,status,lead_score,problems,audit_json,draft_subject,draft_body,
       followups,proposal_followups,proposal_price,proposal_text,next_action,notes,first_contacted,last_contacted,
       proposal_sent_at,bounced,mockup_token,mockup_image,temperature,est_price,what_to_offer,sources,
-      email_verified,abn,abn_status,abn_name,mockup_views,mockup_last_viewed,lost_reason
+      email_verified,abn,abn_status,abn_name,mockup_views,mockup_last_viewed,lost_reason,address,facebook,instagram
      FROM leads ORDER BY id DESC LIMIT 300`);
   return Response.json({ leads, stats: await stats(), settings: await settingsPayload() });
 }

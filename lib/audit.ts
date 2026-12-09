@@ -1,8 +1,7 @@
 import { run } from "./db";
 import { findSocialPresence, type SocialPresence } from "./social";
 import { lookupAbn } from "./abn";
-// Email MX verification lives in ./emailVerify (emailDomainAcceptsMail) - disabled below, not
-// imported, so no DNS lookup happens per audit until it's turned back on.
+import { emailDomainAcceptsMail } from "./emailVerify";
 
 type Problem = { issue: string; impact: string; fix: string };
 export type AuditResult = { summary: string; problems: Problem[]; best_service: string; hook: string; tech: any; screenshot: string | null };
@@ -205,20 +204,18 @@ export async function auditLead(l: any) {
   // end for the outreach pipeline rather than something "Audit pending" should keep retrying.
   const status = effectiveEmail || l.phone ? "audited" : "unreachable";
 
-  // Email MX verification is disabled for now (turned off on request) - leaving the column and
-  // helper in place so it's a one-line change to turn back on: `effectiveEmail ? await
-  // emailDomainAcceptsMail(effectiveEmail) : null`.
-  const emailVerified: boolean | null = null;
+  const emailVerified: boolean | null = effectiveEmail ? await emailDomainAcceptsMail(effectiveEmail) : null;
   const abnResult = await lookupAbn(l.name).catch(() => null);
 
+  const facebook = a.tech?.social?.facebook || null, instagram = a.tech?.social?.instagram || null;
   const sets = [
     "audit_json=?", "lead_score=?", "problems=?", "status=?", "temperature=?", "est_price=?", "what_to_offer=?", "sources=?",
-    "email_verified=?", "abn=?", "abn_status=?", "abn_name=?", ...(resolvedEmail ? ["email=?"] : []),
+    "email_verified=?", "abn=?", "abn_status=?", "abn_name=?", "facebook=?", "instagram=?", ...(resolvedEmail ? ["email=?"] : []),
   ];
   const args: any[] = [
     JSON.stringify(a), score, a.problems.map((p) => p.issue).join("; "), status, c.temperature, c.est_price, c.what_to_offer, c.sources,
     emailVerified === null ? null : emailVerified ? 1 : 0, abnResult?.abn ?? null, abnResult?.status ?? null, abnResult?.name ?? null,
-    ...(resolvedEmail ? [resolvedEmail] : []), l.id,
+    facebook, instagram, ...(resolvedEmail ? [resolvedEmail] : []), l.id,
   ];
   await run(`UPDATE leads SET ${sets.join(", ")} WHERE id=?`, args);
 }
