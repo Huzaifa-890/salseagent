@@ -373,11 +373,11 @@ async function queryOverpass(query: string) {
   for (const url of OVERPASS_MIRRORS) {
     try {
       // One attempt per mirror - cycling mirrors IS the retry strategy, no need to double up.
-      // Public Overpass mirrors can take well over 8s to execute a query under load, so give
-      // each one a generous window before moving on to the next.
+      // Kept well under serverless function duration limits so a slow/overloaded mirror fails
+      // over to the next one instead of eating the whole request budget on one dead end.
       return await fetchJson("Overpass", url, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ data: query }).toString(),
-      }, 15000, 1);
+      }, 10000, 1);
     } catch (err) { lastError = err; }
   }
   throw lastError;
